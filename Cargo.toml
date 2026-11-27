@@ -1,0 +1,14 @@
+[workspace]
+resolver = "3"
+members = ["crates/rust-hub", "crates/hub-server", "crates/hub-protocol"]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"

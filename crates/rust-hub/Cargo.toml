@@ -1,0 +1,31 @@
+[package]
+name = "rust-hub"
+version.workspace = true
+edition.workspace = true
+description = "Rust-HUB TV shell"
+
+[features]
+# Mac / desktop development: a normal window.
+default = ["desktop"]
+desktop = ["slint/backend-winit", "slint/renderer-femtovg"]
+# Raspberry Pi: draw straight to the screen (DRM/KMS), input via libinput, no X/Wayland, no seat daemon.
+pi = ["slint/backend-linuxkms-noseat", "slint/renderer-femtovg"]
+
+[dependencies]
+slint = { version = "1.19", default-features = false, features = [
+    "std",
+    "compat-1-2",
+    "renderer-software",
+    "software-renderer-systemfonts",
+] }
+png = "0.17"
+hub-protocol = { path = "../hub-protocol" }
+# LAN-only plain HTTP to hub-server: no TLS stack.
+ureq = { version = "3", default-features = false }
+serde_json = "1"
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+gilrs = "0.11"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+
+[build-dependencies]
+slint-build = "1.19"

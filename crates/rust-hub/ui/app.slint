@@ -1,0 +1,859 @@
+// Rust-HUB home screen (phase 1: layout + focus with demo data).
+// Designed at 1280x720 logical px; on the Pi at 1080p use SLINT_SCALE_FACTOR=1.5.
+
+// Bundled font (SIL OFL, fonts/Inter-LICENSE.txt): same look on the Pi and the Mac, and real
+// weights instead of the system faking them (fake light weights broke up into dots on the Pi GPU).
+import "fonts/Inter-Light.ttf";
+import "fonts/Inter-Regular.ttf";
+import "fonts/Inter-SemiBold.ttf";
+import "fonts/Inter-Bold.ttf";
+
+export struct Card {
+    title: string,
+    meta: string,
+    synopsis: string,
+    c1: color,
+    c2: color,
+    progress: float,
+    // Poster from hub-server (192x288, sized for the card at 1.5x). Gradient + title until it loads.
+    poster: image,
+    has-poster: bool,
+}
+
+export struct Row {
+    title: string,
+    wide: bool,
+    cards: [Card],
+}
+
+export struct EpisodeCard {
+    title: string,
+    sub: string,
+}
+
+export struct StreamLine {
+    quality: string,
+    codec: string,
+    direct: bool,
+    info: string,
+    title: string,
+}
+
+// One tab's content. kind: 0 = media rows, 1 = launcher (title + text), 2 = button menu.
+export struct Page {
+    kind: int,
+    rows: [Row],
+    title: string,
+    text: string,
+    buttons: [string],
+}
+
+global Theme {
+    out property <color> bg: #0E0F12;
+    out property <color> surface: #1A1C21;
+    out property <color> text: #F2F3F5;
+    out property <color> text-dim: #A3A7B0;
+    out property <color> accent: #4C8DFF;
+    out property <length> margin: 48px;
+    out property <length> row-height: 280px;
+    out property <duration> anim: 150ms;
+}
+
+component CardView inherits Rectangle {
+    in property <Card> card;
+    in property <bool> wide;
+    in property <bool> focused;
+    property <length> grow: focused ? 6px : 0px;
+    width: wide ? 240px : 128px;
+    height: wide ? 135px : 192px;
+
+    inner := Rectangle {
+        x: -root.grow;
+        y: -root.grow;
+        width: root.width + 2 * root.grow;
+        height: root.height + 2 * root.grow;
+        border-radius: 8px;
+        background: root.card.has-poster ? Theme.surface : @linear-gradient(135deg, root.card.c1 0%, root.card.c2 100%);
+
+        if root.card.has-poster: Image {
+            width: parent.width;
+            height: parent.height;
+            source: root.card.poster;
+            image-fit: fill;
+            // Rounded corners are baked into the JPEG by hub-server (no clipping cost on the Pi).
+        }
+        animate x, y, width, height { duration: Theme.anim; easing: ease-out; }
+
+        if !root.card.has-poster: Text {
+            x: 10px;
+            y: parent.height - self.height - (root.card.progress > 0 ? 14px : 10px);
+            width: parent.width - 20px;
+            text: root.card.title;
+            color: Theme.text;
+            font-size: 15px;
+            font-weight: 600;
+            wrap: word-wrap;
+            overflow: elide;
+        }
+
+        if root.card.progress > 0: Rectangle {
+            x: 8px;
+            y: parent.height - 9px;
+            height: 4px;
+            width: parent.width - 16px;
+            border-radius: 2px;
+            background: #00000080;
+            Rectangle {
+                x: 0px;
+                width: parent.width * root.card.progress;
+                border-radius: 2px;
+                background: Theme.accent;
+            }
+        }
+    }
+
+    // Focus ring drawn outside the clipped card.
+    if root.focused: Rectangle {
+        x: inner.x - 3px;
+        y: inner.y - 3px;
+        width: inner.width + 6px;
+        height: inner.height + 6px;
+        border-radius: 11px;
+        border-width: 3px;
+        border-color: Theme.text;
+    }
+}
+
+component RowView inherits Rectangle {
+    in property <Row> data;
+    in property <int> focus-col;
+    in property <bool> active;
+    property <length> step: (root.data.wide ? 240px : 128px) + 22px;
+    height: Theme.row-height;
+
+    Text {
+        x: 0px;
+        y: 0px;
+        text: root.data.title;
+        color: root.active ? Theme.text : Theme.text-dim;
+        font-size: 20px;
+        font-weight: 600;
+    }
+
+    Rectangle {
+        x: -root.focus-col * root.step;
+        y: 40px;
+        animate x { duration: Theme.anim; easing: ease-out; }
+        for card[i] in root.data.cards: CardView {
+            x: i * root.step + 8px;
+            y: 8px;
+            card: card;
+            wide: root.data.wide;
+            focused: root.active && i == root.focus-col;
+        }
+    }
+}
+
+component TabItem inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected;
+    in property <bool> focused;
+    height: 40px;
+    border-radius: 20px;
+    background: root.focused ? Theme.text : transparent;
+    animate background { duration: 160ms; easing: ease-in-out; }
+
+    HorizontalLayout {
+        padding-left: 18px;
+        padding-right: 18px;
+        Text {
+            vertical-alignment: center;
+            text: root.label;
+            font-size: 19px;
+            // Same weight for every tab: a bold selected tab changes width and shifts its neighbours.
+            font-weight: 600;
+            color: root.focused ? Theme.bg : (root.selected ? Theme.text : Theme.text-dim);
+            animate color { duration: 160ms; easing: ease-in-out; }
+        }
+    }
+
+    // Underline grows/shrinks instead of popping in.
+    Rectangle {
+        property <length> w: root.selected && !root.focused ? 24px : 0px;
+        x: (parent.width - self.width) / 2;
+        y: parent.height - 4px;
+        width: self.w;
+        height: 3px;
+        border-radius: 1.5px;
+        background: Theme.accent;
+        animate w { duration: 160ms; easing: ease-out; }
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "Rust-HUB";
+    default-font-family: "Inter";
+    preferred-width: 1280px;
+    preferred-height: 720px;
+    background: Theme.bg;
+    forward-focus: keys;
+
+    in property <[string]> tabs;
+    in property <int> tab-index;
+    // Page shown; follows tab-index after the dim transition.
+    in property <int> page-index;
+    in property <bool> dim;
+    in property <bool> in-tabs;
+    in property <[Page]> pages;
+    in property <int> row-index;
+    in property <[int]> cols;
+    in property <Card> hero;
+    in property <string> clock;
+    in property <string> toast;
+    // Non-empty while handing the screen to another app: fade to black + message.
+    in property <string> launching;
+    // Title page
+    in property <bool> d-open;
+    in property <string> d-title;
+    in property <string> d-meta;
+    in property <string> d-text;
+    in property <[string]> d-buttons;
+    in property <bool> d-series;
+    in property <[string]> d-seasons;
+    in property <[EpisodeCard]> d-episodes;
+    in property <int> d-row;
+    in property <int> d-col0;
+    in property <int> d-col1;
+    in property <int> d-col2;
+    // Stream picker
+    in property <bool> p-open;
+    in property <[StreamLine]> p-items;
+    in property <int> p-index;
+    in property <string> p-status;
+    // Shown on media tabs while they have no rows yet.
+    in property <string> media-status: @tr("Loading your catalogs…");
+    // Status bar
+    in property <bool> status-known;
+    in property <bool> pc-online;
+    in property <bool> server-online;
+    in property <bool> low-power;
+    // Temperature: "14°" in the top bar, "14° · Partly cloudy" in the screensaver
+    in property <string> weather;
+    in property <string> weather-long;
+    // Screensaver
+    in property <bool> saver;
+    in property <bool> saver-show;
+    in property <image> saver-a;
+    in property <image> saver-b;
+    in property <bool> saver-use-b;
+    in property <string> saver-title;
+
+    callback action(string);
+    // Content plumbing (Rust -> Rust through the UI thread)
+    callback poster-loaded(string, image, int, int, int);
+    callback hero-loaded(string, image);
+    callback inbox();
+    // Focused title's backdrop (1920x450, fades baked in on the server)
+    in property <image> hero-image;
+    in property <bool> has-hero-image;
+
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.UpArrow) { root.action("up"); return accept; }
+            if (event.text == Key.DownArrow) { root.action("down"); return accept; }
+            if (event.text == Key.LeftArrow) { root.action("left"); return accept; }
+            if (event.text == Key.RightArrow) { root.action("right"); return accept; }
+            if (event.text == Key.Return || event.text == " ") { root.action("select"); return accept; }
+            if (event.text == Key.Escape || event.text == Key.Backspace) { root.action("back"); return accept; }
+            if (event.text == "[" || event.text == "q") { root.action("prev-tab"); return accept; }
+            if (event.text == "]" || event.text == "e") { root.action("next-tab"); return accept; }
+            if (event.text == "h") { root.action("home"); return accept; }
+            reject
+        }
+    }
+
+    // ---------- pages: all built once at start, switching tabs only toggles visibility ----------
+    // (rebuilding a page's cards on every tab switch caused a visible hitch on the Pi)
+    for page[pi] in root.pages: Rectangle {
+        visible: pi == root.page-index;
+
+        if page.kind == 0 && page.rows.length == 0: Text {
+            x: (parent.width - self.width) / 2;
+            y: 330px;
+            text: root.media-status;
+            color: Theme.text-dim;
+            font-size: 22px;
+        }
+
+        if page.kind == 0: Rectangle {
+                // Hero backdrop: ONE opaque gradient (stacked translucent layers are expensive on the Pi 3 GPU).
+                // Later: a pre-darkened image from hub-server.
+                if !root.has-hero-image: Rectangle {
+                    width: parent.width;
+                    height: 300px;
+                    y: 0px;
+                    background: @linear-gradient(100deg, Theme.bg 30%, root.hero.c1.mix(Theme.bg, 0.45) 100%);
+                }
+                if root.has-hero-image: Image {
+                    width: parent.width;
+                    height: 300px;
+                    y: 0px;
+                    source: root.hero-image;
+                    image-fit: fill;
+                }
+
+                Text {
+                    x: Theme.margin;
+                    y: 96px;
+                    width: 700px;
+                    text: root.hero.title;
+                    color: Theme.text;
+                    font-size: 40px;
+                    font-weight: 700;
+                    overflow: elide;
+                }
+                Text {
+                    x: Theme.margin;
+                    y: 150px;
+                    text: root.hero.meta;
+                    color: Theme.text-dim;
+                    font-size: 18px;
+                }
+                Text {
+                    x: Theme.margin;
+                    y: 182px;
+                    width: 620px;
+                    height: 84px;
+                    text: root.hero.synopsis;
+                    color: Theme.text;
+                    font-size: 19px;
+                    wrap: word-wrap;
+                    overflow: elide;
+                }
+
+                // Rows: focused row sits at a fixed height, earlier rows slide up out of the clip.
+                // No opacity here: opacity on a group forces an offscreen layer every frame (slow on the Pi).
+                Rectangle {
+                    y: 300px;
+                    height: parent.height - 300px;
+                    width: parent.width;
+                    clip: true;
+                    Rectangle {
+                        y: -(pi == root.page-index ? root.row-index : 0) * Theme.row-height + 8px;
+                        animate y { duration: Theme.anim; easing: ease-out; }
+                        for row[r] in page.rows: RowView {
+                            x: Theme.margin;
+                            y: r * Theme.row-height;
+                            width: root.width - Theme.margin;
+                            data: row;
+                            focus-col: pi == root.page-index ? root.cols[r] : 0;
+                            active: pi == root.page-index && !root.in-tabs && r == root.row-index;
+                        }
+                    }
+                }
+            }
+
+        if page.kind == 1: Rectangle {
+                Rectangle {
+                    x: (parent.width - self.width) / 2;
+                    y: 200px;
+                    width: 640px;
+                    height: 300px;
+                    border-radius: 16px;
+                    background: Theme.surface;
+                    border-width: root.in-tabs ? 0px : 3px;
+                    border-color: Theme.text;
+
+                    VerticalLayout {
+                        padding: 40px;
+                        spacing: 16px;
+                        alignment: center;
+                        Text {
+                            text: page.title;
+                            color: Theme.text;
+                            font-size: 40px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                        }
+                        Text {
+                            text: page.text;
+                            color: Theme.text-dim;
+                            font-size: 19px;
+                            wrap: word-wrap;
+                            horizontal-alignment: center;
+                        }
+                        Text {
+                            text: root.in-tabs ? @tr("Press Down, then A to open") : @tr("Press A to open");
+                            color: Theme.accent;
+                            font-size: 18px;
+                            horizontal-alignment: center;
+                        }
+                    }
+                }
+            }
+
+        if page.kind == 2: Rectangle {
+            Text {
+                x: Theme.margin;
+                y: 150px;
+                text: page.title;
+                color: Theme.text;
+                font-size: 40px;
+                font-weight: 700;
+            }
+            HorizontalLayout {
+                x: Theme.margin;
+                y: 240px;
+                height: 120px;
+                spacing: 24px;
+                alignment: start;
+                for b[bi] in page.buttons: Rectangle {
+                    property <bool> focused: pi == root.page-index && !root.in-tabs && root.cols[0] == bi;
+                    width: 300px;
+                    border-radius: 14px;
+                    background: self.focused ? Theme.text : Theme.surface;
+                    animate background { duration: 140ms; }
+                    Text {
+                        text: b;
+                        font-size: 22px;
+                        font-weight: 600;
+                        color: parent.focused ? Theme.bg : Theme.text;
+                        animate color { duration: 140ms; }
+                    }
+                }
+            }
+            Text {
+                x: Theme.margin;
+                y: 390px;
+                text: @tr("Restart and shut down ask for a second press of A.");
+                color: Theme.text-dim;
+                font-size: 18px;
+            }
+        }
+    }
+
+    // Tab switch transition: content dims to the background colour, the page swaps, then it brightens.
+    // A single plain rectangle fading is cheap on the Pi GPU (no offscreen layer).
+    Rectangle {
+        y: 76px;
+        width: parent.width;
+        height: parent.height - 76px;
+        background: Theme.bg;
+        opacity: root.dim ? 0.92 : 0;
+        animate opacity { duration: 110ms; easing: ease-in-out; }
+    }
+
+    // ---------- top bar ----------
+    Rectangle {
+        y: 0px;
+        height: 80px;
+        width: parent.width;
+        HorizontalLayout {
+            x: Theme.margin - 18px;
+            y: 22px;
+            height: 40px;
+            spacing: 6px;
+            alignment: start;
+            for t[i] in root.tabs: TabItem {
+                label: t;
+                selected: i == root.tab-index;
+                focused: root.in-tabs && i == root.tab-index;
+            }
+        }
+        // Status: small dots, green = reachable. Only shown once the first check finished.
+        status := HorizontalLayout {
+            // Without an explicit width a layout stretches over the whole bar (overlapped the tabs).
+            width: self.preferred-width;
+            x: temp.x - self.width - 24px;
+            y: 30px;
+            height: 28px;
+            spacing: 18px;
+            visible: root.status-known;
+            if root.low-power: Text {
+                text: @tr("Low power");
+                color: #FFC24B;
+                font-size: 16px;
+                vertical-alignment: center;
+            }
+            for item in [
+                { label: @tr("PC"), on: root.pc-online },
+                { label: @tr("Server"), on: root.server-online },
+            ]: HorizontalLayout {
+                spacing: 6px;
+                Rectangle {
+                    width: 9px;
+                    height: 9px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 4.5px;
+                    background: item.on ? #3DDC84 : #5A5E66;
+                }
+                Text {
+                    text: item.label;
+                    color: Theme.text-dim;
+                    font-size: 16px;
+                    vertical-alignment: center;
+                }
+            }
+        }
+        temp := Text {
+            x: clock.x - self.width - (root.weather == "" ? 0px : 18px);
+            y: 31px;
+            text: root.weather;
+            color: Theme.text-dim;
+            font-size: 20px;
+            font-weight: 600;
+        }
+        clock := Text {
+            x: parent.width - self.width - Theme.margin;
+            y: 30px;
+            text: root.clock;
+            color: Theme.text;
+            font-size: 22px;
+            font-weight: 600;
+        }
+    }
+
+    // ---------- title page (over everything except toast / fades / screensaver) ----------
+    if root.d-open: Rectangle {
+        background: Theme.bg;
+
+        if !root.has-hero-image: Rectangle {
+            height: 300px;
+            y: 0px;
+            background: @linear-gradient(100deg, Theme.bg 30%, root.hero.c1.mix(Theme.bg, 0.45) 100%);
+        }
+        if root.has-hero-image: Image {
+            width: parent.width;
+            height: 300px;
+            y: 0px;
+            source: root.hero-image;
+            image-fit: fill;
+        }
+
+        Text {
+            x: Theme.margin;
+            y: 56px;
+            width: 760px;
+            text: root.d-title;
+            color: Theme.text;
+            font-size: 44px;
+            font-weight: 700;
+            overflow: elide;
+        }
+        Text {
+            x: Theme.margin;
+            y: 116px;
+            width: 900px;
+            text: root.d-meta;
+            color: Theme.text-dim;
+            font-size: 18px;
+            overflow: elide;
+        }
+        Text {
+            x: Theme.margin;
+            y: 150px;
+            width: 640px;
+            height: 90px;
+            text: root.d-text;
+            color: Theme.text;
+            font-size: 19px;
+            wrap: word-wrap;
+            overflow: elide;
+        }
+
+        // Buttons
+        HorizontalLayout {
+            x: Theme.margin;
+            y: 262px;
+            height: 52px;
+            spacing: 16px;
+            alignment: start;
+            for b[i] in root.d-buttons: btn := Rectangle {
+                property <bool> focused: !root.p-open && root.d-row == 0 && root.d-col0 == i;
+                border-radius: 26px;
+                background: self.focused ? Theme.text : Theme.surface;
+                animate background { duration: 140ms; }
+                HorizontalLayout {
+                    padding-left: 28px;
+                    padding-right: 28px;
+                    Text {
+                        vertical-alignment: center;
+                        text: (i == 0 ? "▶  " : "") + b;
+                        font-size: 20px;
+                        font-weight: 600;
+                        color: btn.focused ? Theme.bg : Theme.text;
+                    }
+                }
+            }
+        }
+
+        // Seasons
+        if root.d-series: HorizontalLayout {
+            x: Theme.margin;
+            y: 346px;
+            height: 40px;
+            spacing: 10px;
+            alignment: start;
+            for sn[i] in root.d-seasons: pill := Rectangle {
+                property <bool> focused: !root.p-open && root.d-row == 1 && root.d-col1 == i;
+                property <bool> current: root.d-col1 == i;
+                border-radius: 20px;
+                background: self.focused ? Theme.text : (self.current ? #2A2D35 : transparent);
+                animate background { duration: 140ms; }
+                HorizontalLayout {
+                    padding-left: 18px;
+                    padding-right: 18px;
+                    Text {
+                        vertical-alignment: center;
+                        text: sn;
+                        font-size: 18px;
+                        font-weight: 600;
+                        color: pill.focused ? Theme.bg : (pill.current ? Theme.text : Theme.text-dim);
+                    }
+                }
+            }
+        }
+
+        // Episodes (scroll like the home rows: focused card stays at the left)
+        if root.d-series: Rectangle {
+            y: 410px;
+            height: 160px;
+            width: parent.width;
+            Rectangle {
+                x: Theme.margin - root.d-col2 * 282px;
+                animate x { duration: Theme.anim; easing: ease-out; }
+                for e[i] in root.d-episodes: Rectangle {
+                    property <bool> focused: !root.p-open && root.d-row == 2 && root.d-col2 == i;
+                    x: i * 282px;
+                    y: 8px;
+                    width: 260px;
+                    height: 120px;
+                    border-radius: 10px;
+                    background: Theme.surface;
+                    border-width: self.focused ? 3px : 0px;
+                    border-color: Theme.text;
+                    VerticalLayout {
+                        padding: 16px;
+                        spacing: 6px;
+                        Text {
+                            text: e.title;
+                            color: Theme.text;
+                            font-size: 17px;
+                            font-weight: 600;
+                            wrap: word-wrap;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: e.sub;
+                            color: Theme.text-dim;
+                            font-size: 15px;
+                        }
+                    }
+                }
+            }
+        }
+
+        Text {
+            x: Theme.margin;
+            y: parent.height - 44px;
+            text: root.p-open ? @tr("A  Play this stream     B  Back") : @tr("A  Select     B  Back");
+            color: Theme.text-dim;
+            font-size: 16px;
+        }
+
+        // ---- stream picker (right panel) ----
+        if root.p-open: Rectangle {
+            x: parent.width - self.width;
+            width: 700px;
+            background: #121418;
+            Rectangle {
+                x: 0px;
+                width: 1px;
+                background: #2A2D35;
+            }
+            Text {
+                x: 32px;
+                y: 32px;
+                text: @tr("Choose a stream");
+                color: Theme.text;
+                font-size: 28px;
+                font-weight: 700;
+            }
+            Text {
+                x: 32px;
+                y: 120px;
+                text: root.p-status;
+                color: Theme.text-dim;
+                font-size: 20px;
+            }
+            Rectangle {
+                y: 90px;
+                height: parent.height - 140px;
+                clip: true;
+                Rectangle {
+                    y: -max(0, root.p-index - 4) * 76px;
+                    animate y { duration: 120ms; easing: ease-out; }
+                    for l[i] in root.p-items: Rectangle {
+                        property <bool> focused: root.p-index == i;
+                        x: 20px;
+                        y: i * 76px;
+                        width: parent.width - 40px;
+                        height: 68px;
+                        border-radius: 10px;
+                        background: self.focused ? #23262E : transparent;
+                        border-width: self.focused ? 2px : 0px;
+                        border-color: Theme.text;
+                        // quality badge
+                        Rectangle {
+                            x: 14px;
+                            y: 11px;
+                            width: 64px;
+                            height: 24px;
+                            border-radius: 6px;
+                            background: #2F333C;
+                            Text {
+                                text: l.quality;
+                                color: Theme.text;
+                                font-size: 14px;
+                                font-weight: 700;
+                            }
+                        }
+                        // direct / converts badge
+                        Rectangle {
+                            x: 86px;
+                            y: 11px;
+                            width: codec-text.preferred-width + 16px;
+                            height: 24px;
+                            border-radius: 6px;
+                            background: l.direct ? #1E4D33 : #574414;
+                            codec-text := Text {
+                                text: l.codec;
+                                color: l.direct ? #3DDC84 : #FFC24B;
+                                font-size: 14px;
+                                font-weight: 600;
+                            }
+                        }
+                        Text {
+                            x: 86px + codec-text.preferred-width + 30px;
+                            y: 13px;
+                            width: parent.width - self.x - 14px;
+                            text: l.info;
+                            color: Theme.text;
+                            font-size: 15px;
+                            overflow: elide;
+                        }
+                        Text {
+                            x: 14px;
+                            y: 42px;
+                            width: parent.width - 28px;
+                            text: l.title;
+                            color: Theme.text-dim;
+                            font-size: 14px;
+                            overflow: elide;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---------- toast ----------
+    if root.toast != "": Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: parent.height - 90px;
+        width: toast-layout.preferred-width;
+        height: 48px;
+        border-radius: 24px;
+        background: Theme.surface;
+        toast-layout := HorizontalLayout {
+            padding-left: 24px;
+            padding-right: 24px;
+            Text {
+                vertical-alignment: center;
+                text: root.toast;
+                color: Theme.text;
+                font-size: 18px;
+            }
+        }
+    }
+
+    // ---------- launch fade ----------
+    // Leaving: fade to black, then "Opening X…" fades in; the app is started once black.
+    // Arriving (intro): start black and fade in, so coming back from an app isn't a hard cut.
+    // Separate leaf elements with their own opacity: no offscreen layer.
+    in property <bool> intro: true;
+    Rectangle {
+        background: black;
+        opacity: root.launching != "" || root.intro ? 1 : 0;
+        animate opacity { duration: 450ms; easing: ease-in-out; }
+    }
+    Text {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        text: root.launching;
+        color: Theme.text;
+        font-size: 28px;
+        font-weight: 600;
+        opacity: root.launching != "" ? 1 : 0;
+        animate opacity { duration: 300ms; delay: 200ms; easing: ease-out; }
+    }
+
+    // ---------- screensaver (topmost) ----------
+    // Fades to black over 3 s; then backdrops crossfade every 20 s with a big clock + temperature.
+    // Any button wakes it (handled in Rust; the press is not passed on).
+    Rectangle {
+        background: black;
+        opacity: 0;
+        visible: root.saver || self.opacity > 0;
+        states [
+            on when root.saver: {
+                opacity: 1;
+                in { animate opacity { duration: 3000ms; easing: ease-in-out; } }
+                out { animate opacity { duration: 450ms; easing: ease-out; } }
+            }
+        ]
+
+        Image {
+            width: parent.width;
+            height: parent.height;
+            source: root.saver-a;
+            image-fit: fill;
+            opacity: root.saver-show && !root.saver-use-b ? 1 : 0;
+            animate opacity { duration: 1500ms; easing: ease-in-out; }
+        }
+        Image {
+            width: parent.width;
+            height: parent.height;
+            source: root.saver-b;
+            image-fit: fill;
+            opacity: root.saver-show && root.saver-use-b ? 1 : 0;
+            animate opacity { duration: 1500ms; easing: ease-in-out; }
+        }
+
+        VerticalLayout {
+            x: 64px;
+            width: 700px;
+            height: self.preferred-height;
+            y: parent.height - self.height - 56px;
+            spacing: 4px;
+            Text {
+                text: root.saver-title;
+                color: #F2F3F5B0;
+                font-size: 20px;
+                opacity: root.saver-show ? 1 : 0;
+                animate opacity { duration: 1000ms; }
+            }
+            Text {
+                text: root.clock;
+                color: Theme.text;
+                font-size: 88px;
+                font-weight: 300;  // real Inter Light file (bundled), not a faked weight
+            }
+            Text {
+                text: root.weather-long;
+                color: Theme.text-dim;
+                font-size: 24px;
+            }
+        }
+    }
+}

@@ -1,0 +1,18 @@
+[package]
+name = "hub-server"
+version.workspace = true
+edition.workspace = true
+description = "Rust-HUB brain on the home server: add-ons, metadata, images"
+
+[dependencies]
+hub-protocol = { path = "../hub-protocol" }
+axum = "0.8"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "fs", "process"] }
+tokio-util = { version = "0.7", features = ["io"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+base64 = "0.22"
+sha2 = "0.10"
+futures = "0.3"

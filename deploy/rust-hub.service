@@ -1,0 +1,28 @@
+[Unit]
+Description=Rust-HUB TV shell
+After=network-online.target sound.target getty@tty1.service moonlight.service uxplay.service hub-player.service
+Wants=network-online.target
+# One screen owner at a time (moonlight / uxplay / hub-player).
+Conflicts=getty@tty1.service moonlight.service uxplay.service hub-player.service
+
+[Service]
+User=raspi
+Group=raspi
+SupplementaryGroups=input video render audio tty
+PAMName=login
+TTYPath=/dev/tty1
+StandardInput=tty
+StandardOutput=journal
+StandardError=journal
+# Designed at 1280x720, screen is 1920x1080.
+Environment=SLINT_SCALE_FACTOR=1.5
+Environment=SLINT_BACKEND=linuxkms
+Environment=RUST_HUB_FPS=1
+ExecStart=/home/raspi/rust-hub/rust-hub
+# A crash returns to the home app (Rust-HUB itself, rate-limited by systemd); skipped when another app is starting.
+ExecStopPost=+/usr/local/bin/hub-go-home
+Restart=no
+TimeoutStopSec=5
+
+[Install]
+WantedBy=multi-user.target

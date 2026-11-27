@@ -1,0 +1,26 @@
+# Rust-HUB hub-server on the home server (192.168.15.3). LAN only.
+# Deployed by deploy/deploy-server.sh to ~/rust-hub-server/docker-compose.yml
+services:
+  hub-server:
+    build:
+      context: ../rust-hub-build/src
+      dockerfile: deploy/Dockerfile.hub-server
+    image: rust-hub-server:latest
+    container_name: hub-server
+    restart: unless-stopped
+    ports:
+      - "7070:7070"
+    environment:
+      # Whitespace-separated manifest URLs (same add-ons as Rivulet on the Pi).
+      HUB_ADDONS: >-
+        https://v3-cinemeta.strem.io/manifest.json
+        https://torrent-catalogs.strem.fun/manifest.json
+        https://torrentio.strem.fun/qualityfilter=brremux,hdrall,dolbyvision,dolbyvisionwithhdr,threed,4k,scr,cam/manifest.json
+        https://opensubtitles-v3.strem.io/manifest.json
+    volumes:
+      - ./cache:/cache
+    # The server runs other important services: low priority (cpu_shares), 6 cores max for the
+    # H.264 transcoder (1080p veryfast runs faster than real time), 1 GB RAM.
+    cpus: 6
+    cpu_shares: 512
+    mem_limit: 1g

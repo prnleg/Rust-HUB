@@ -1,0 +1,64 @@
+#!/usr/bin/env python3
+"""Rust-HUB player: plays what Rust-HUB wrote to /tmp/hub-play.json with mpv, full screen.
+Started by hub-player.service (owns the screen like Games/AirPlay; on exit -> hub-go-home).
+
+/tmp/hub-play.json: {"url": "...", "title": "...", "subs": [{"lang": "pob", "url": "..."}]}
+"""
+import json
+import os
+import sys
+import urllib.request
+import uuid
+
+REQ = "/tmp/hub-play.json"
+CONF = "/etc/hub/mpv"
+
+try:
+    req = json.load(open(REQ))
+except (OSError, ValueError) as e:
+    print(f"hub-player: no play request ({e})", file=sys.stderr)
+    sys.exit(1)
+
+url = req["url"]
+if req.get("transcode"):
+    # hub-server transcoder: learn the length once (for the seek bar), give the stream a session id
+    # (a seek reopens it with &t=..., and the server stops the previous ffmpeg of the session).
+    try:
+        probe = url.replace("/api/transcode?", "/api/probe?", 1)
+        req["duration"] = json.load(urllib.request.urlopen(probe, timeout=25)).get("duration", 0)
+    except Exception as e:  # noqa: BLE001 - the bar just shows no length
+        print(f"hub-player: probe failed ({e})", file=sys.stderr)
+        req["duration"] = 0
+    req["session"] = uuid.uuid4().hex[:12]
+    url = f"{url}&s={req['session']}&t={float(req.get('start') or 0):.1f}"
+    with open(REQ, "w") as f:
+        json.dump(req, f)
+
+start = float(req.get("start") or 0)
+
+args = [
+    "mpv",
+    "--fs",
+    "--vo=gpu", "--gpu-context=drm", "--hwdec=v4l2m2m",   # zero-copy H.264 (phase 0, D20)
+    "--ao=alsa",
+    "--input-ipc-server=/tmp/mpv.sock",
+    "--input-gamepad=yes",
+    "--input-default-bindings=no",                        # only our controller map
+    "--input-ar-delay=400", "--input-ar-rate=6",          # calm repeat when holding the D-pad
+    "--load-stats-overlay=no",                            # no stats page (was popping up)
+    f"--input-conf={CONF}/input.conf",
+    f"--script={CONF}/hub.lua",
+    "--force-window=immediate",
+    "--keep-open=no",
+    "--cache=yes", "--demuxer-max-bytes=50MiB", "--demuxer-max-back-bytes=20MiB",
+    "--osd-font=Inter", "--osd-font-size=40", "--osd-bar=no",  # hub.lua draws the seek bar
+    "--sub-font-size=46", "--sub-border-size=2.5",
+    # Subtitles: Brazilian Portuguese first; not when the audio is already Portuguese.
+    "--slang=pob,pt-BR,por,pt,eng,en", "--subs-with-matching-audio=no",
+    f"--force-media-title={req.get('title', '')}",
+]
+# Subtitles from the request are added by hub.lua (with language names).
+if start > 0 and not req.get("transcode"):
+    args.append(f"--start={start:.1f}")   # resume (transcoded streams start at &t= instead)
+args.append(url)
+os.execvp("mpv", args)

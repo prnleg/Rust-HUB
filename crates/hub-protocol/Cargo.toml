@@ -1,0 +1,8 @@
+[package]
+name = "hub-protocol"
+version.workspace = true
+edition.workspace = true
+description = "Types shared by rust-hub (Pi) and hub-server (home server)"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }

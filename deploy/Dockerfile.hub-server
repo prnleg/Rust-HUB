@@ -1,0 +1,15 @@
+# hub-server for the home server (x86_64). Build context: the rust-hub workspace.
+FROM rust:1-bookworm AS build
+WORKDIR /src
+COPY . .
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/src/target \
+    cargo build --release --locked -p hub-server && cp target/release/hub-server /hub-server
+
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates ffmpeg \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=build /hub-server /usr/local/bin/hub-server
+ENV HUB_CACHE=/cache HUB_PORT=7070
+EXPOSE 7070
+CMD ["hub-server"]
