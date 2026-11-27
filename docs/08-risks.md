@@ -11,7 +11,7 @@
 | R6 | Stremio account API is unofficial | Import could break | Also allow add-on URLs by hand; cache the list on the server | Phase 3 |
 | R7 | Add-on quirks / slow add-ons | Slow stream lists | Parallel queries with timeouts; show results as they arrive | Phase 3-4 |
 | R8 | Server down | No catalogs | Clear offline screen; Games, AirPlay, Kodi still work | Phase 3 |
-| R9 | Weak PSU / SD card on the Pi | Crashes, corrupted files | No writes on the Pi; fix hardware (raspi-hub step 5) | Ongoing |
+| R9 | Weak PSU / SD card on the Pi | Crashes, corrupted files | No writes on the Pi; fix hardware (the Pi setup notes step 5) | Ongoing |
 | R10 | YouTube changes (yt-dlp breaks) | YouTube stops | Update yt-dlp in the container (self-update job) | Phase 7 |
 | R11 | Scope creep | Never finishes | Phases with clear "done when"; MVP first | Ongoing |
 | R12 | Own transcoder (D21): restart-on-seek start time, server CPU | Slow seeks on HEVC | Measure in phase 4; fast x264 preset, segment-less stream; prefer x264 releases in the stream picker | Phase 4 |

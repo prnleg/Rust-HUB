@@ -1,0 +1,49 @@
+#!/bin/sh
+# Rust-HUB Bluetooth speaker: phones play through the TV as ui.device_name (A2DP sink, BlueALSA).
+# Off by default (0 MB); on = bluealsa + bluealsa-aplay (~5 MB), also after reboots.
+#   hub-bt-speaker on | off | pair | status
+# pair: speaker on + visible/pairable for 2 min (bt-agent "Just Works"); every device paired in
+# that window is trusted so it reconnects later without an agent. Never visible otherwise.
+set -u
+NAME=$(/opt/rust-hub/bin/rust-hub --config ui.device_name 2>/dev/null)
+[ -n "$NAME" ] || NAME="Rust-HUB"
+WINDOW=120
+
+case "${1:-status}" in
+on)
+    bluetoothctl system-alias "$NAME" >/dev/null
+    systemctl enable --now bluealsa.service bluealsa-aplay.service
+    ;;
+off)
+    systemctl stop hub-bt-pair.service 2>/dev/null
+    systemctl disable --now bluealsa-aplay.service bluealsa.service
+    bluetoothctl discoverable off >/dev/null
+    bluetoothctl pairable off >/dev/null
+    ;;
+pair)
+    "$0" on
+    timeout "$WINDOW" bt-agent -c NoInputNoOutput >/dev/null 2>&1 &
+    sleep 1
+    bluetoothctl pairable on >/dev/null
+    bluetoothctl discoverable-timeout "$WINDOW" >/dev/null
+    bluetoothctl discoverable on >/dev/null
+    end=$(( $(date +%s) + WINDOW ))
+    while [ "$(date +%s)" -lt "$end" ]; do
+        for d in $(bluetoothctl devices Paired | awk '{print $2}'); do
+            bluetoothctl trust "$d" >/dev/null
+        done
+        sleep 3
+    done
+    bluetoothctl discoverable off >/dev/null
+    bluetoothctl pairable off >/dev/null
+    ;;
+status)
+    if systemctl is-active --quiet hub-bt-pair.service; then echo pairing
+    elif systemctl is-active --quiet bluealsa.service; then echo on
+    else echo off; fi
+    ;;
+*)
+    echo "usage: $0 on|off|pair|status" >&2
+    exit 2
+    ;;
+esac

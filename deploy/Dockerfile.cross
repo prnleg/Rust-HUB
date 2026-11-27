@@ -1,0 +1,34 @@
+# Cross-compile Rust-HUB for ARM TV boxes on Debian Bookworm (Raspberry Pi OS 12 and similar).
+#   DEBARCH=armhf  TRIPLE=arm-linux-gnueabihf  -> Rust target armv7-unknown-linux-gnueabihf (Pi 2/3, 32-bit OS)
+#   DEBARCH=arm64  TRIPLE=aarch64-linux-gnu    -> Rust target aarch64-unknown-linux-gnu  (Pi 3/4/5, 64-bit OS)
+# Same Debian release as the device, so the libraries we link against match (glibc 2.36).
+FROM debian:bookworm
+ARG DEBARCH=armhf
+ARG TRIPLE=arm-linux-gnueabihf
+
+RUN dpkg --add-architecture ${DEBARCH} \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends \
+      ca-certificates curl build-essential pkg-config \
+      gcc-${TRIPLE} g++-${TRIPLE} libc6-dev-${DEBARCH}-cross \
+      libudev-dev:${DEBARCH} libinput-dev:${DEBARCH} libgbm-dev:${DEBARCH} libdrm-dev:${DEBARCH} \
+      libxkbcommon-dev:${DEBARCH} libegl-dev:${DEBARCH} libgles-dev:${DEBARCH} \
+      libfontconfig-dev:${DEBARCH} libfreetype-dev:${DEBARCH} \
+ && rm -rf /var/lib/apt/lists/*
+
+ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo PATH=/opt/cargo/bin:$PATH
+RUN curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --no-modify-path \
+ && rustup target add armv7-unknown-linux-gnueabihf aarch64-unknown-linux-gnu
+
+ENV CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER=arm-linux-gnueabihf-gcc \
+    CC_armv7_unknown_linux_gnueabihf=arm-linux-gnueabihf-gcc \
+    CXX_armv7_unknown_linux_gnueabihf=arm-linux-gnueabihf-g++ \
+    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
+    CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc \
+    CXX_aarch64_unknown_linux_gnu=aarch64-linux-gnu-g++ \
+    PKG_CONFIG_ALLOW_CROSS=1 \
+    PKG_CONFIG_SYSROOT_DIR=/ \
+    PKG_CONFIG_LIBDIR=/usr/lib/${TRIPLE}/pkgconfig:/usr/share/pkgconfig \
+    CARGO_HOME=/cache/cargo
+
+WORKDIR /src

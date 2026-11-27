@@ -10,14 +10,32 @@ use crate::{App, AppWindow, EpisodeCard, Msg, StreamLine, content, demo};
 
 /// Written before the player starts; read (and deleted) when Rust-HUB starts again.
 pub const RETURN_FILE: &str = "/tmp/hub-return.json";
+/// Written by hub.lua when no source could start; shown as a toast on the title page.
+pub const PLAY_ERROR_FILE: &str = "/tmp/hub-play-error";
+/// Written by hub.lua when Up next should play (countdown ran out or A pressed).
+pub const NEXT_FILE: &str = "/tmp/hub-next";
+
+/// Read and delete the player's error message, if any.
+pub fn take_play_error() -> Option<String> {
+    let text = std::fs::read_to_string(PLAY_ERROR_FILE).ok()?;
+    let _ = std::fs::remove_file(PLAY_ERROR_FILE);
+    let text = text.trim().to_string();
+    (!text.is_empty()).then_some(text)
+}
 
 /// Saved place to return to: home focus (tab, row, col), the item and the title-page focus.
 pub struct Return {
     pub tab: usize,
     pub row: usize,
     pub col: usize,
-    pub item: demo::Item,
+    /// Title page to reopen (None for YouTube, which has none).
+    pub item: Option<demo::Item>,
     pub focus: (usize, usize, usize),
+    /// Search text to run again (played from the Search tab).
+    pub search: Option<String>,
+    /// Up next: (season index, episode index) of the following episode, when the player asked
+    /// for it (NEXT_FILE present).
+    pub next: Option<(usize, usize)>,
 }
 
 /// Read and delete the return file (ignored if older than 12 h).
@@ -31,14 +49,18 @@ pub fn take_return() -> Option<Return> {
     }
     let v: serde_json::Value = serde_json::from_str(&text).ok()?;
     let n = |k: &str| v.get(k).and_then(|x| x.as_u64()).unwrap_or(0) as usize;
-    let it = v.get("item")?;
-    let st = |k: &str| it.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
-    let opt = |k: &str| it.get(k).and_then(|x| x.as_str()).map(str::to_string);
-    Some(Return {
-        tab: n("tab"),
-        row: n("row"),
-        col: n("col"),
-        item: demo::Item {
+    let search = v.get("search").and_then(|x| x.as_str()).map(str::to_string);
+    let wants_next = std::fs::remove_file(NEXT_FILE).is_ok();
+    let next = v.get("next").filter(|_| wants_next).and_then(|x| {
+        Some((
+            x.get("season")?.as_u64()? as usize,
+            x.get("ep")?.as_u64()? as usize,
+        ))
+    });
+    let item = v.get("item").filter(|i| i.is_object()).map(|it| {
+        let st = |k: &str| it.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
+        let opt = |k: &str| it.get(k).and_then(|x| x.as_str()).map(str::to_string);
+        demo::Item {
             id: st("id"),
             kind: st("kind"),
             title: st("title"),
@@ -47,9 +69,25 @@ pub fn take_return() -> Option<Return> {
             progress: 0.0,
             poster: opt("poster"),
             hero: opt("hero"),
-        },
+        }
+    });
+    Some(Return {
+        tab: n("tab"),
+        row: n("row"),
+        col: n("col"),
+        item,
         focus: (n("season"), n("ep"), n("drow")),
+        search,
+        next,
     })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Btn {
+    Play,
+    Choose,
+    MyList,
+    Trailer,
 }
 
 pub struct Details {
@@ -57,6 +95,8 @@ pub struct Details {
     pub item: demo::Item,
     /// Focus to restore once meta arrives: (season index, episode index, row).
     pending_focus: Option<(usize, usize, usize)>,
+    /// Up next: play the focused episode as soon as meta (and then streams) arrive.
+    pub autoplay: bool,
     pub kind: String,
     pub id: String,
     pub name: String,
@@ -103,9 +143,30 @@ impl Details {
             .map(|s| s.episodes.as_slice())
             .unwrap_or(&[])
     }
+    /// Title-page focus for the return file: (season, episode, row).
+    pub fn focus(&self) -> (usize, usize, usize) {
+        (self.season, self.cols[2], self.row)
+    }
+
+    /// Buttons on the first row: Play, Choose stream, My list (signed in), Trailer (if any).
+    pub fn buttons(&self) -> Vec<Btn> {
+        let mut b = vec![Btn::Play, Btn::Choose];
+        if self.meta.as_ref().is_some_and(|m| m.in_library.is_some()) {
+            b.push(Btn::MyList);
+        }
+        if self.trailer().is_some() {
+            b.push(Btn::Trailer);
+        }
+        b
+    }
+
+    fn trailer(&self) -> Option<&str> {
+        self.meta.as_ref().and_then(|m| m.trailer.as_deref())
+    }
+
     fn row_len(&self, row: usize) -> usize {
         match row {
-            0 => 2,
+            0 => self.buttons().len(),
             1 => self.meta.as_ref().map_or(0, |m| m.seasons.len()),
             _ => self.episodes().len(),
         }
@@ -146,6 +207,7 @@ impl App {
         let d = Details {
             item: item.clone(),
             pending_focus: focus,
+            autoplay: false,
             kind: item.kind.clone(),
             id: item.id.clone(),
             name: item.title.clone(),
@@ -199,10 +261,19 @@ impl App {
             (false, false) => format!("Play {}", d.target.1),
             (false, true) => format!("Resume {} · {}", d.target.1, mmss(at)),
         };
-        ui.set_d_buttons(ModelRc::new(VecModel::from(vec![
-            SharedString::from(play),
-            SharedString::from("Choose stream"),
-        ])));
+        let in_list = d.meta.as_ref().and_then(|m| m.in_library) == Some(true);
+        let buttons: Vec<SharedString> = d
+            .buttons()
+            .iter()
+            .map(|b| match b {
+                Btn::Play => play.clone().into(),
+                Btn::Choose => "Choose stream".into(),
+                Btn::MyList if in_list => "✓ My list".into(),
+                Btn::MyList => "+ My list".into(),
+                Btn::Trailer => "Trailer".into(),
+            })
+            .collect();
+        ui.set_d_buttons(ModelRc::new(VecModel::from(buttons)));
         ui.set_d_row(d.row as i32);
         ui.set_d_col0(d.cols[0] as i32);
         ui.set_d_col1(d.cols[1] as i32);
@@ -304,8 +375,40 @@ impl App {
                 );
             }
         }
+        let autoplay = std::mem::take(&mut d.autoplay);
+        if autoplay {
+            d.play_when_ready = true;
+        }
         self.set_episodes_model(ui);
         self.details_sync(ui);
+        if autoplay {
+            self.show_toast(ui, "Starting the next episode…".into());
+            self.request_streams(ui);
+        }
+    }
+
+    /// The episode after the one being played: ((season idx, episode idx), "S1 E4", title).
+    fn next_episode(&self) -> Option<((usize, usize), String, String)> {
+        let d = self.details.as_ref()?;
+        let m = d.meta.as_ref()?;
+        let flat: Vec<(usize, usize, &hub_protocol::Episode)> = m
+            .seasons
+            .iter()
+            .enumerate()
+            .flat_map(|(si, s)| {
+                s.episodes
+                    .iter()
+                    .enumerate()
+                    .map(move |(ei, e)| (si, ei, e))
+            })
+            .collect();
+        let i = flat.iter().position(|(_, _, e)| e.id == d.target.0)?;
+        let (si, ei, e) = flat.get(i + 1)?;
+        Some((
+            (*si, *ei),
+            format!("S{} E{}", e.season, e.episode),
+            e.title.clone(),
+        ))
     }
 
     fn request_streams(&mut self, ui: &AppWindow) {
@@ -385,6 +488,19 @@ impl App {
             SharedString::new()
         });
         ui.set_p_items(ModelRc::new(VecModel::from(lines)));
+        // Settings → Best stream quality 720p: first direct 720p (or lower) source with seeders.
+        let mut st = st;
+        if self.prefs.max_quality == 720
+            && let Some(i) = st.options.iter().position(|o| {
+                o.direct
+                    && !o.transcode
+                    && o.seeders >= 5
+                    && !matches!(o.quality.as_str(), "1080p" | "4K" | "2160p")
+            })
+        {
+            st.best = Some(i);
+        }
+        let d = self.details.as_mut().expect("checked above");
         d.pick = st.best.unwrap_or(0);
         let best = st.best;
         d.streams = Some((id, st));
@@ -413,9 +529,33 @@ impl App {
         } else {
             format!("{} · {} · {}", d.name, d.target.1, d.target.2)
         };
+        // Backups: the next best direct sources. Seeder counts from add-ons are often stale, so
+        // hub.lua switches to these when this one doesn't start in time (same start time).
+        let backups: Vec<_> = if o.transcode {
+            Vec::new()
+        } else {
+            st.options
+                .iter()
+                .enumerate()
+                .filter(|(j, b)| *j != i && b.direct && !b.transcode && b.url != o.url)
+                .take(2)
+                .map(|(_, b)| serde_json::json!({"url": b.url, "label": format!("{} · {}", b.source, b.size)}))
+                .collect()
+        };
+        // Up next (Settings → Play next episode): the player shows a countdown at the end.
+        let next = if self.prefs.auto_next {
+            self.next_episode()
+        } else {
+            None
+        };
+        let Some(d) = &self.details else { return };
+        let Some((_, st)) = &d.streams else { return };
+        let Some(o) = st.options.get(i) else { return };
         let it = &d.item;
         let req = serde_json::json!({
             "url": o.url,
+            "backups": backups,
+            "next": next.as_ref().map(|(_, label, title)| serde_json::json!({"label": label, "title": title})),
             "transcode": o.transcode,
             "start": d.start_at(),
             // For progress reports (Continue watching / Resume)
@@ -426,8 +566,12 @@ impl App {
                 "poster": it.poster, "hero": it.hero,
             },
             "title": title,
+            "prefs": self.prefs.player(),
+            "theme": crate::skin::player_colors(&self.skin),
             "subs": st.subtitles.iter().map(|s| serde_json::json!({"lang": s.lang, "url": s.url})).collect::<Vec<_>>(),
         });
+        let _ = std::fs::remove_file(PLAY_ERROR_FILE);
+        let _ = std::fs::remove_file(NEXT_FILE);
         if let Err(e) = std::fs::write("/tmp/hub-play.json", req.to_string()) {
             self.show_toast(ui, format!("Can't start the player: {e}"));
             return;
@@ -438,6 +582,7 @@ impl App {
             "tab": self.nav.tab, "row": self.nav.row,
             "col": self.nav.cols.get(self.nav.row).copied().unwrap_or(0),
             "season": d.season, "ep": d.cols[2], "drow": d.row,
+            "next": next.as_ref().map(|((si, ei), _, _)| serde_json::json!({"season": si, "ep": ei})),
             "item": {"id": it.id, "kind": it.kind, "title": it.title, "meta": it.meta,
                      "synopsis": it.synopsis, "poster": it.poster, "hero": it.hero},
         });
@@ -534,8 +679,8 @@ impl App {
                     );
                 }
             }
-            Action::Select => match (d.row, d.cols[0]) {
-                (0, 0) | (2, _) => {
+            Action::Select => match (d.row, d.buttons().get(d.cols[0]).copied()) {
+                (0, Some(Btn::Play)) | (2, _) => {
                     // Play the best stream (load the list first if needed).
                     d.play_when_ready = true;
                     let ready = d.streams.as_ref().is_some_and(|(id, _)| *id == d.target.0);
@@ -547,6 +692,24 @@ impl App {
                     }
                     self.show_toast(ui, "Finding the best stream…".into());
                     self.request_streams(ui);
+                }
+                (0, Some(Btn::Trailer)) => {
+                    // Trailer: played like a YouTube video; back to this title page after.
+                    if let Some(id) = d.trailer().map(str::to_string) {
+                        let item = crate::demo::Item {
+                            id,
+                            kind: "youtube".into(),
+                            title: format!("{} · Trailer", d.name),
+                            ..Default::default()
+                        };
+                        self.play_youtube(ui, &item);
+                    }
+                    return;
+                }
+                (0, Some(Btn::MyList)) => {
+                    let add = d.meta.as_ref().and_then(|m| m.in_library) != Some(true);
+                    self.toggle_my_list(ui, add);
+                    return;
                 }
                 (0, _) => {
                     d.picker = true;
@@ -563,5 +726,55 @@ impl App {
             _ => {}
         }
         self.details_sync(ui);
+    }
+}
+
+impl App {
+    /// "+ My list" / "✓ My list": add to / remove from the Stremio library (via hub-server).
+    fn toggle_my_list(&mut self, ui: &AppWindow, add: bool) {
+        let (Some(base), Some(d)) = (self.base.clone(), self.details.as_ref()) else {
+            return;
+        };
+        let body = serde_json::json!({
+            "kind": d.kind, "id": d.id, "name": d.name,
+            "poster": d.item.poster.clone().unwrap_or_default(), "add": add,
+        })
+        .to_string();
+        let id = d.id.clone();
+        let weak = ui.as_weak();
+        std::thread::spawn(move || {
+            let r = content::post_json(&base, "/api/library", &body);
+            if let Ok(mut q) = crate::INBOX.lock() {
+                q.push(Msg::MyList(id, add, r));
+            }
+            let _ = weak.upgrade_in_event_loop(|ui| ui.invoke_inbox());
+        });
+    }
+
+    pub fn on_my_list(&mut self, ui: &AppWindow, id: String, add: bool, r: Result<(), String>) {
+        match r {
+            Ok(()) => {
+                if let Some(m) = self
+                    .details
+                    .as_mut()
+                    .filter(|d| d.id == id)
+                    .and_then(|d| d.meta.as_mut())
+                {
+                    m.in_library = Some(add);
+                }
+                self.show_toast(
+                    ui,
+                    if add {
+                        "Added to My list"
+                    } else {
+                        "Removed from My list"
+                    }
+                    .into(),
+                );
+                self.details_sync(ui);
+                self.reload_home(ui);
+            }
+            Err(e) => self.show_toast(ui, format!("My list: {e}")),
+        }
     }
 }

@@ -1,0 +1,45 @@
+# Rust-HUB configuration: copy to /etc/rust-hub/hub.toml and change what you need.
+# Every key is optional. Without this file Rust-HUB runs "standalone": everything on this device.
+
+[server]
+# hub-server, as this device reaches it. Standalone: on this device.
+# Split setup (small TV box + a home server): "http://<server-ip>:7070"
+url = "http://127.0.0.1:7070"
+# Shared secret between the TV box and hub-server (created by the installer).
+key_file = "/etc/rust-hub/server-key"
+
+[engine]
+# Torrent streaming: "builtin" (hub-server's own engine) or a stremio-server URL,
+# e.g. "http://<server-ip>:11470".
+url = "builtin"
+
+[games]
+# Gaming PC running Sunshine (Moonlight streaming). Empty = no Games tab.
+pc_host = ""
+# Wake-on-LAN; empty = learned automatically while the PC is on.
+pc_mac = ""
+
+[ui]
+skin = "default"
+# Name shown to phones (AirPlay, Bluetooth speaker) and on the phone remote.
+device_name = "Rust-HUB"
+# More folders with skins (besides ~/.config/rust-hub/skins and /opt/rust-hub/share/skins).
+skin_dirs = []
+
+[remote]
+port = 8080
+
+[airplay]
+# GStreamer audio sink; "" = automatic. Raspberry Pi 3 HDMI: "alsasink device=plughw:CARD=b1,DEV=0"
+audio_sink = ""
+# Extra UxPlay options for this hardware. Raspberry Pi 3: "-rpifb -bt709"
+extra_args = ""
+
+[hub_server]
+# Only used when hub-server runs from this file (standalone). Docker uses HUB_* variables.
+listen = "127.0.0.1:7070"
+addons = ["https://v3-cinemeta.strem.io/manifest.json"]
+cache_dir = "/var/lib/rust-hub/server"
+# Small devices: turn heavy features off even if ffmpeg / yt-dlp are installed.
+transcode = true
+youtube = true

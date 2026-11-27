@@ -10,9 +10,9 @@ Each phase ends with something the owner tests on the TV. Status: ⬜ todo · �
 | 3 | hub-server v0 + catalogs | 🔄 server live (Docker :7070), real rows + posters in the shell; TV test + Stremio account import left |
 | 4 | Watch MVP (title page, stream picker, player) | 🔄 ✅ 2026-11-27 (4a title page/streams/player, 4b overlay, 4c own transcoder, 4d resume + Continue watching — all owner-tested) |
 | 5 | Rust-HUB becomes the default at boot | ✅ 2026-11-26 (reboot-tested); **Kodi removed 2026-11-27** |
-| 6 | Phone web app (remote, keyboard, Send to TV) | ⬜ |
-| 7 | v1 features | ⬜ |
-| 8 | Later / polish | ⬜ |
+| 6 | Phone web app (remote, keyboard, Send to TV) | ⬜ parked by owner |
+| 7 | v1 features | 🔄 2026-11-27 built: Search, YouTube, Settings, Stremio sign-in + My list, Games apps + WoL, BT speaker, connecting screens — **TV tests pending**, next batch planned: see [11-next.md](11-next.md) |
+| 8 | Later / polish | 🔄 player menus smooth (owner-tested); rest in [11-next.md](11-next.md) |
 
 ---
 
@@ -105,8 +105,12 @@ system CPU ~27%, mpv RSS 150-168 MB with a 50 MiB demuxer cache (can be lowered)
 - Pairing with QR code; remote; keyboard for search; Send to TV; iOS Shortcut; add-on management; logs.
 
 ## Phase 7 · v1 features
-- Profiles, continue watching, watchlist/library, subtitles preferences, Games app list + Wake-on-LAN,
-  YouTube, self-update, stats overlay.
+- Done 2026-11-27 (TV tests pending, [11-next.md](11-next.md)): Search, YouTube (1080p, 60 fps via
+  server), Settings, Stremio sign-in + My list, Games app list + Wake-on-LAN, Bluetooth speaker,
+  connecting screens, player backup sources + exit confirm.
+- Next: Now Playing (Bluetooth), bigger Settings, trailers, two-way Stremio sync, Up next — order and
+  details in [11-next.md](11-next.md).
+- Still open: profiles, self-update, stats overlay.
 
 ## Phase 8 · Later / polish
 - Ambient mode, trailers, cast pages, SponsorBlock, CEC, BT pairing screen, AirPlay idle screen restyle.

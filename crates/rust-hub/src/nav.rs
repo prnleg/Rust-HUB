@@ -12,6 +12,8 @@ pub enum Action {
     PrevTab,
     NextTab,
     Home,
+    /// Y: secondary action on the focused card (remove from Continue watching).
+    Option,
 }
 
 impl Action {
@@ -26,6 +28,7 @@ impl Action {
             "prev-tab" => Self::PrevTab,
             "next-tab" => Self::NextTab,
             "home" => Self::Home,
+            "option" => Self::Option,
             _ => return None,
         })
     }
@@ -41,6 +44,7 @@ impl Action {
             Self::PrevTab => "prev-tab",
             Self::NextTab => "next-tab",
             Self::Home => "home",
+            Self::Option => "option",
         }
     }
 }

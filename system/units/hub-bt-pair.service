@@ -1,0 +1,8 @@
+[Unit]
+Description=Rust-HUB: Bluetooth speaker pairing window (2 min)
+After=bluetooth.service
+
+[Service]
+Type=simple
+ExecStart=/opt/rust-hub/bin/hub-bt-speaker pair
+TimeoutStopSec=5

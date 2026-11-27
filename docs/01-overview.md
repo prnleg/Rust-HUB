@@ -27,7 +27,7 @@ runs on a Raspberry Pi 3 with 1 GB RAM, and does exactly what this household use
 4. **Controller only must be enough.** Every screen works with the Xbox controller.
 5. **SD card friendly.** Almost no writes on the Pi; state lives on the server.
 6. **Graceful degradation.** Server down -> clear message; Games, AirPlay and Kodi still work.
-7. **One change at a time, tested on the TV** (same rules as raspi-hub).
+7. **One change at a time, tested on the TV** (same rules as the Pi setup notes).
 
 ## Scope
 

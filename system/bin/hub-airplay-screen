@@ -1,0 +1,25 @@
+#!/bin/bash
+# Idle screen for the AirPlay tile: clears tty1, hides the blinking cursor, centers a hint.
+# Runs as ExecStartPre of uxplay.service (stdin/stdout = /dev/tty1). Mirrored video draws on top.
+T=/dev/tty1
+# Styled card (rust-hub --splash); the text version below is the fallback.
+NAME=$(/opt/rust-hub/bin/rust-hub --config ui.device_name 2>/dev/null)
+if /opt/rust-hub/bin/hub-splash "AirPlay · $NAME" "On your iPhone or Mac: Screen Mirroring → $NAME" \
+  "B or the Xbox button: back to the menu"; then
+  exit 0
+fi
+# Big bold console font (the default 8x16 is tiny at 1080p). Ignored if missing.
+for f in /usr/share/consolefonts/Uni2-TerminusBold32x16.psf.gz /usr/share/consolefonts/Lat15-TerminusBold32x16.psf.gz; do
+  [ -r "$f" ] && { setfont -C "$T" "$f" 2>/dev/null; break; }
+done
+read -r rows cols < <(stty size < "$T" 2>/dev/null || echo "45 160")
+lines=("AirPlay  -  $NAME" "" "" "On your iPhone or Mac:" "Screen Mirroring  ->  $NAME" "" "" "B or the Xbox button: back to the menu")
+top=$(( rows / 2 - ${#lines[@]} / 2 ))
+{
+  printf '\033[?25l\033[2J'            # cursor off, clear
+  for i in "${!lines[@]}"; do
+    l=${lines[$i]}; printf '\033[%d;%dH%s' $((top + i)) $(( (cols - ${#l}) / 2 + 1 )) "$l"
+  done
+} > "$T"
+setterm --cursor off --blank 0 < "$T" > "$T" 2>/dev/null || true
+exit 0

@@ -6,6 +6,7 @@
 //! stops the previous ffmpeg; a disconnected player stops it too (broken pipe).
 //!
 //!   GET /api/transcode?src=<url>&t=<seconds>&s=<session>   -> video/mp2t (chunked)
+//!       optional &audio=<url>: separate audio source (YouTube DASH)
 //!   GET /api/probe?src=<url>                                -> {"duration": seconds}
 
 use std::collections::HashMap;
@@ -33,6 +34,13 @@ pub struct TranscodeQuery {
     t: f64,
     #[serde(default)]
     s: String,
+    /// Separate audio input (YouTube: video and audio are different streams).
+    #[serde(default)]
+    audio: String,
+}
+
+fn stremio_hostport() -> Vec<String> {
+    crate::settings::get().engine_hostport()
 }
 
 fn allowed(src: &str) -> bool {
@@ -41,12 +49,25 @@ fn allowed(src: &str) -> bool {
 }
 
 pub async fn transcode(State(st): State<Shared>, Query(q): Query<TranscodeQuery>) -> Response {
-    if !allowed(&q.src) {
+    if !allowed(&q.src) || (!q.audio.is_empty() && !allowed(&q.audio)) {
         return StatusCode::BAD_REQUEST.into_response();
+    }
+    // Sources: stremio-server or the public internet (YouTube), never anything else on the LAN.
+    if let Err(e) = crate::netguard::check_url(&q.src, &stremio_hostport()).await {
+        eprintln!("transcode: refused src: {e}");
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if !q.audio.is_empty()
+        && let Err(e) = crate::netguard::check_url(&q.audio, &[]).await
+    {
+        eprintln!("transcode: refused audio: {e}");
+        return StatusCode::FORBIDDEN.into_response();
     }
     let start = format!("{:.3}", q.t.max(0.0));
     let mut cmd = Command::new("ffmpeg");
     cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin"])
+        // Network protocols only: a crafted playlist can't make ffmpeg read local files.
+        .args(["-protocol_whitelist", "http,https,tcp,tls,crypto"])
         // Seek in the source before decoding (fast: byte-range requests).
         .args(["-ss", &start])
         .args([
@@ -57,8 +78,26 @@ pub async fn transcode(State(st): State<Shared>, Query(q): Query<TranscodeQuery>
             "-reconnect_delay_max",
             "5",
         ])
-        .args(["-i", &q.src])
-        .args(["-map", "0:v:0", "-map", "0:a?", "-sn", "-dn"])
+        .args(["-i", &q.src]);
+    if q.audio.is_empty() {
+        cmd.args(["-map", "0:v:0", "-map", "0:a?"]);
+    } else {
+        cmd.args(["-ss", &start])
+            .args([
+                "-reconnect",
+                "1",
+                "-reconnect_streamed",
+                "1",
+                "-reconnect_delay_max",
+                "5",
+            ])
+            .args(["-protocol_whitelist", "http,https,tcp,tls,crypto"])
+            .args(["-i", &q.audio])
+            .args(["-map", "0:v:0", "-map", "1:a:0"]);
+    }
+    cmd.args(["-sn", "-dn"])
+        // The Pi decodes 1080p at 30 fps at most (1080p60 dropped ~90% of frames).
+        .args(["-fpsmax", "30"])
         // Video: H.264 High@4.1, 8-bit, at most 1920x1080, capped bitrate for the Pi's Wi-Fi.
         .args([
             "-vf",
@@ -142,6 +181,12 @@ pub async fn probe(Query(q): Query<ProbeQuery>) -> Response {
     if !allowed(&q.src) {
         return StatusCode::BAD_REQUEST.into_response();
     }
+    if crate::netguard::check_url(&q.src, &stremio_hostport())
+        .await
+        .is_err()
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     let out = Command::new("ffprobe")
         .args([
             "-v",
@@ -151,6 +196,7 @@ pub async fn probe(Query(q): Query<ProbeQuery>) -> Response {
             "-of",
             "default=nw=1:nk=1",
         ])
+        .args(["-protocol_whitelist", "http,https,tcp,tls,crypto"])
         .args(["-rw_timeout", "20000000", &q.src])
         .output()
         .await;

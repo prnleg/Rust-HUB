@@ -2,7 +2,7 @@
 
 use slint::Color;
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Item {
     /// Stremio id (tt…) and type ("movie" / "series"); empty in demo data.
     pub id: String,
@@ -55,7 +55,10 @@ pub enum Page {
         text: &'static str,
         service: &'static str,
     },
-    /// A row of buttons (Power menu).
+    /// Settings list (entries in `settings::ROWS`).
+    Settings,
+    /// A row of buttons (was the Power tab; Power is in Settings → System now).
+    #[allow(dead_code)]
     Menu {
         title: &'static str,
         items: Vec<(&'static str, PowerAction)>,
@@ -195,39 +198,25 @@ pub fn tabs() -> Vec<Tab> {
             ]),
         },
         Tab {
+            name: "Search",
+            page: Page::Media(Vec::new()),
+        },
+        Tab {
+            // Filled from the Sunshine app list (games.rs).
             name: "Games",
-            page: Page::Launcher {
-                title: "Games",
-                text: "Stream games from the PC with Moonlight. Unlock the PC first.",
-                service: "moonlight.service",
-            },
+            page: Page::Media(Vec::new()),
         },
         Tab {
             name: "AirPlay",
             page: Page::Launcher {
                 title: "AirPlay",
-                text: "Mirror your iPhone or Mac to \"Sala TV\".",
+                text: "Mirror your iPhone or Mac: Screen Mirroring on the phone.",
                 service: "uxplay.service",
             },
         },
         Tab {
             name: "Settings",
-            page: Page::Launcher {
-                title: "Settings",
-                text: "Languages, server, controller (phase 4).",
-                service: "",
-            },
-        },
-        Tab {
-            name: "Power",
-            page: Page::Menu {
-                title: "Power",
-                items: vec![
-                    ("Restart Rust-HUB", PowerAction::RestartHub),
-                    ("Restart the Pi", PowerAction::Reboot),
-                    ("Shut down", PowerAction::Shutdown),
-                ],
-            },
+            page: Page::Settings,
         },
     ]
 }

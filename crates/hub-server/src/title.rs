@@ -11,11 +11,11 @@ use crate::addons::{AddonInfo, fetch_json, to_item_value};
 
 /// stremio-server as the Pi reaches it (torrent -> HTTP), and as stremio-server reaches itself.
 fn stremio_public() -> String {
-    std::env::var("HUB_STREMIO").unwrap_or_else(|_| "http://192.168.15.3:11470".into())
+    crate::settings::get().engine_url()
 }
 /// hub-server as the Pi reaches it.
 fn hub_public() -> String {
-    std::env::var("HUB_PUBLIC").unwrap_or_else(|_| "http://192.168.15.3:7070".into())
+    crate::settings::get().public_url.clone()
 }
 
 /// Subtitle languages offered, in order (Brazilian Portuguese, Portuguese, English).
@@ -107,12 +107,35 @@ fn to_meta(m: &Value) -> Meta {
         sn.episodes.sort_by_key(|e| e.episode);
         sn.episodes.dedup_by_key(|e| e.episode);
     }
+    let trailer = m
+        .get("trailerStreams")
+        .and_then(|t| t.as_array())
+        .and_then(|a| {
+            a.iter()
+                .find_map(|t| t.get("ytId").and_then(|y| y.as_str()))
+        })
+        .or_else(|| {
+            m.get("trailers").and_then(|t| t.as_array()).and_then(|a| {
+                a.iter()
+                    .find_map(|t| t.get("source").and_then(|y| y.as_str()))
+            })
+        })
+        .filter(|id| crate::youtube::valid_id(id))
+        .map(str::to_string);
     Meta {
         item,
         genres,
         seasons,
         resume: None,
+        trailer,
+        in_library: None,
     }
+}
+
+/// Plain http(s) link without spaces: the only kind passed on to the player (add-ons are
+/// third-party code; mpv understands many other schemes).
+pub fn web_url(u: &str) -> bool {
+    (u.starts_with("http://") || u.starts_with("https://")) && !u.chars().any(char::is_whitespace)
 }
 
 fn urlencode(id: &str) -> String {
@@ -225,20 +248,40 @@ fn to_option(addon: &str, v: &Value) -> Option<StreamOption> {
     let release = title.lines().next().unwrap_or("").trim().to_string();
 
     let url = if let Some(hash) = v.get("infoHash").and_then(|h| h.as_str()) {
+        // A torrent hash is 40 hex characters; anything else could walk stremio-server's paths.
+        if hash.len() != 40 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
         let idx = num(v, "fileIdx")
             .map(|i| i.to_string())
             .unwrap_or_else(|| "-1".into());
         let file = format!("{hash}/{idx}");
-        if direct {
+        let set = crate::settings::get();
+        if set.engine == "builtin" && !cfg!(feature = "torrent") {
+            return None; // no engine on this server
+        }
+        // Where the file is served: stremio-server, or our own engine (signed link).
+        let source = if set.engine == "builtin" {
+            #[cfg(feature = "torrent")]
+            {
+                let i: usize = idx.parse().unwrap_or(0);
+                let sig = crate::engine::sig(set.key.as_deref().unwrap_or(""), hash, i);
+                format!("{}/{file}?sig={sig}", stremio_public())
+            }
+            #[cfg(not(feature = "torrent"))]
+            unreachable!()
+        } else {
             format!("{}/{file}", stremio_public())
+        };
+        if direct {
+            source
         } else {
             // Our transcoder (H.264 for the Pi); the player adds &t=<seconds> to seek.
-            let src = urlenc_all(&format!("{}/{file}", stremio_public()));
-            format!("{}/api/transcode?src={src}", hub_public())
+            format!("{}/api/transcode?src={}", hub_public(), urlenc_all(&source))
         }
     } else {
         let u = s(v, "url");
-        if !u.starts_with("http") {
+        if !web_url(&u) {
             return None;
         }
         u
@@ -336,6 +379,10 @@ pub async fn streams(
     let (st, su) = futures::join!(st, su);
 
     let mut options: Vec<StreamOption> = st.into_iter().flatten().collect();
+    // No transcoder on this device: only streams the player can play directly.
+    if !crate::settings::get().transcode {
+        options.retain(|o| !o.transcode);
+    }
     // Pi Wi-Fi (2.4 GHz) streams ~10-12 Mbps reliably: prefer files that fit.
     let episode = id.contains(':');
     let max_gb = if episode { 4.0 } else { 10.0 };
@@ -356,7 +403,11 @@ pub async fn streams(
 
     let mut subtitles = Vec::new();
     for lang in SUB_LANGS {
-        if let Some(v) = su.iter().flatten().find(|v| s(v, "lang") == *lang) {
+        if let Some(v) = su
+            .iter()
+            .flatten()
+            .find(|v| s(v, "lang") == *lang && web_url(&s(v, "url")))
+        {
             subtitles.push(Subtitle {
                 lang: lang.to_string(),
                 url: s(v, "url"),

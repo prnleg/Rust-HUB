@@ -1,10 +1,19 @@
 [package]
 name = "hub-server"
 version.workspace = true
+license.workspace = true
+repository.workspace = true
 edition.workspace = true
 description = "Rust-HUB brain on the home server: add-ons, metadata, images"
 
+[features]
+default = []
+# Built-in torrent streaming engine (standalone devices: no stremio-server needed).
+torrent = ["dep:librqbit"]
+
 [dependencies]
+librqbit = { version = "9", optional = true, default-features = false, features = ["rust-tls"] }
+hub-config = { path = "../hub-config" }
 hub-protocol = { path = "../hub-protocol" }
 axum = "0.8"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "fs", "process"] }

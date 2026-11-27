@@ -1,0 +1,43 @@
+[Unit]
+Description=Rust-HUB phone remote (web page on port 8080)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=@USER@
+Group=@USER@
+ExecStart=/opt/rust-hub/bin/hub-remote
+Restart=on-failure
+RestartSec=3
+Nice=5
+# Pairing key in /var/lib/hub-remote/key (private), "go home" requests in /run/hub-remote/.
+StateDirectory=hub-remote
+RuntimeDirectory=hub-remote
+UMask=0077
+# Sandbox: it only serves a page and talks to two local sockets. No sudo, no privileges.
+MemoryMax=16M
+TasksMax=40
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+
+[Install]
+WantedBy=multi-user.target

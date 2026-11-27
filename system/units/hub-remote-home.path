@@ -1,0 +1,9 @@
+[Unit]
+Description=Rust-HUB phone remote: "back to the menu" requests
+
+[Path]
+PathModified=/run/hub-remote/home
+Unit=hub-remote-home.service
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,38 @@
+# Rust-HUB default skin. Copy this folder to start your own (see docs/skins.md).
+# Sizes are in design pixels (the UI is designed at 1280x720 and scaled to the screen).
+name = "Default"
+author = "Rust-HUB"
+description = "Dark, calm, blue accent."
+
+[colors]
+background = "#0E0F12"
+surface = "#1A1C21"
+text = "#F2F3F5"
+text_dim = "#A3A7B0"
+accent = "#4C8DFF"
+focus = "#F2F3F5"        # focused button fill / focused card ring
+focus_text = "#0E0F12"   # text on a focused button
+
+[shape]
+roundness = 1.0          # 0 = square corners, 2 = very round
+
+[layout]
+margin = 48
+row_height = 280
+poster_width = 128
+poster_height = 192
+wide_width = 240
+wide_height = 135
+card_gap = 22
+focus_grow = 6
+tabs = "underline"       # "underline" | "pill"
+
+[font]
+family = "Inter"         # any installed font; Inter is bundled
+
+[background]
+image = ""               # e.g. "background.jpg" in this folder
+dim = 0.6                # 0 = picture as is, 1 = hidden
+
+[motion]
+speed = 1.0              # 2 = twice as slow, 0.5 = twice as fast

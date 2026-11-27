@@ -1,0 +1,11 @@
+[package]
+name = "hub-config"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Rust-HUB configuration (/etc/rust-hub/hub.toml), shared by every part"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+toml = "1"

@@ -1,0 +1,20 @@
+# Pure black for OLED TVs: black pixels are off, high contrast, square-ish and compact.
+name = "OLED Black"
+author = "Rust-HUB"
+description = "True black, white focus, pill tabs."
+
+[colors]
+background = "#000000"
+surface = "#121212"
+text = "#FFFFFF"
+text_dim = "#9A9A9A"
+accent = "#FFFFFF"
+focus = "#FFFFFF"
+focus_text = "#000000"
+
+[shape]
+roundness = 0.4
+
+[layout]
+tabs = "pill"
+card_gap = 18

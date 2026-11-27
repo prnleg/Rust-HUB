@@ -1,110 +1,112 @@
 # 03 · Architecture
 
-## Big picture
+Rust-HUB is a TV home screen for small Linux boards (Raspberry Pi and similar): catalogs from
+Stremio add-ons, a player, YouTube, game streaming (Moonlight), AirPlay, a Bluetooth speaker and a
+phone remote. It runs on **one device** (standalone) or splits the heavy work onto a **home
+server** (split setup), with the same code.
 
+## Parts
+
+```mermaid
+flowchart LR
+  subgraph TV["TV box (Pi)"]
+    shell["rust-hub<br/>shell (Slint, DRM/KMS)"]
+    player["hub-player<br/>mpv + hub.lua"]
+    remote["hub-remote<br/>phone page :8080"]
+    buttons["hub-home-button<br/>Xbox/B, AirPlay idle"]
+    apps["Moonlight · UxPlay<br/>Bluetooth speaker"]
+  end
+  subgraph SRV["hub-server (same box or home server)"]
+    api["HTTP API :7070<br/>catalogs · images · search<br/>account · history · YouTube"]
+    engine["torrent engine<br/>built-in (librqbit) or stremio-server"]
+    tc["transcoder<br/>ffmpeg → H.264"]
+  end
+  phone(("phone")) --> remote
+  remote -- "/tmp/rust-hub.sock" --> shell
+  remote -- "/tmp/mpv.sock" --> player
+  shell -- "x-hub-key" --> api
+  player --> engine
+  player --> tc
+  api --> addons(("Stremio add-ons<br/>Cinemeta · YouTube · Steam · iTunes"))
 ```
-           Phone / Mac (browser)                        Internet
-       remote, typing, "Send to TV"              Stremio add-ons (Torrentio,
-                   |                              Cinemeta, OpenSubtitles, ...)
-                   v                              Stremio API (account sync)
-+--------------------- Home server 192.168.15.3 (Docker) ---------------------+
-|  hub-server (Rust, axum, SQLite)                                            |
-|   - add-on manager: calls Stremio add-ons, merges + caches responses        |
-|   - Stremio account import: add-on list + library                           |
-|   - image service: resize/crop/blur posters + backdrops to exact UI sizes   |
-|   - profiles, history, continue watching, watchlist                         |
-|   - playback decision: direct play vs transcode (HEVC/AV1/10-bit -> H.264)  |
-|   - YouTube via yt-dlp                                                      |
-|   - phone web app (remote, keyboard, Send to TV), WebSocket events to Pi    |
-|  stremio-server (existing): torrents + HLS transcoder                       |
-+-----------------------------------------------------------------------------+
-                   | HTTP + WebSocket, LAN only
-                   v
-+--------------------- Pi 3 -------------------------------------------------+
-|  rust-hub shell (Rust + Slint, linuxkms, GLES2)                             |
-|   - UI + focus navigation, gamepad input, i18n                              |
-|   - starts/stops: mpv, moonlight.service, uxplay.service, kodi.service      |
-|  mpv (child process): hw H.264, JSON IPC socket, our overlay Lua script     |
-+-----------------------------------------------------------------------------+
-```
 
-## Components
+One app owns the screen at a time (systemd `Conflicts=`): `rust-hub`, `hub-player`, `moonlight`,
+`uxplay`. Every app exit goes through `hub-go-home`, which brings `rust-hub` back.
 
-### rust-hub shell (Pi)
-- **UI**: Slint. On the Pi: `backend-linuxkms` (draws straight to DRM/KMS, no X/Wayland) with the
-  FemtoVG GLES2 renderer. On the Mac: `winit` backend for development.
-- **Input**: `gilrs` (evdev) for the Xbox controller; our own dead zone, key repeat and mapping
-  to focus events. Keyboard works too (dev + emergencies).
-- **Core**: `tokio` runtime on a background thread; talks to hub-server over HTTP/WebSocket and
-  pushes results into the Slint models on the UI thread.
-- **Images**: fetched already resized from the server, decoded off the UI thread, small LRU cache in RAM.
-- **Modes**: the shell owns the screen except while mpv, Moonlight, UxPlay or Kodi run.
+## Crates (`crates/`)
 
-### Player (mpv)
-- Separate process, started by the shell, controlled over the JSON IPC socket
-  (`loadfile`, `seek`, `set aid/sid`, `observe_property time-pos`...).
-- Owns the display while playing (no compositing cost; crash doesn't take the shell down).
-- Our overlay (seek bar, track menus, next episode) as an mpv Lua script, styled like the shell.
-- Progress reported to hub-server (resume, continue watching).
+| Crate | What | Runs on |
+|---|---|---|
+| `rust-hub` | The shell: tabs, rows, title page, search, settings, skins, screensaver, Now Playing | TV box |
+| `hub-server` | Catalogs (Stremio add-ons), TV-sized images, streams, transcoder, history, account, YouTube, built-in torrent engine (feature `torrent`) | TV box or home server |
+| `hub-remote` | Phone remote: one web page, pairing by QR code, forwards to the shell / player | TV box |
+| `hub-buttons` | Home button (installed as `hub-home-button`) + AirPlay idle return | TV box |
+| `hub-config` | `/etc/rust-hub/hub.toml` (shared by all) | — |
+| `hub-protocol` | JSON types between shell and server | — |
 
-### hub-server (home server)
-- Rust + `axum`, SQLite (`sqlx`), `image` crate, `yt-dlp` in the container.
-- Docker, CPU-limited (`cpus`, `cpu_shares`), next to stremio-server.
-- Caches add-on responses and resized images on disk (server has room; Pi has none).
+### Inside the shell (`crates/rust-hub/src`)
 
-### hub-protocol (shared crate)
-- Stremio types (Manifest, MetaPreview, Meta, Stream, Subtitle) and our API types, used by both sides.
-
-## Process / screen ownership
-
-```
-rust-hub.service (default at boot)
-   |-- mpv (child)                       shell hides, mpv owns DRM; exit -> shell redraws
-   |-- moonlight.service / uxplay.service / kodi.service
-          systemd Conflicts= stops the shell; their ExecStopPost starts rust-hub.service again
-```
-How the shell gives the display to mpv (release DRM master vs exit and restart) is decided in phase 2.
-
-## Data flow: playing an episode
-
-1. Shell asks hub-server: catalog -> meta (seasons, episodes) -> streams for episode.
-2. hub-server queries every enabled add-on in parallel, merges, ranks, labels each stream
-   (resolution, codec, size, seeders, "plays direct" / "needs transcode").
-3. User picks (or "best playable"). hub-server returns the final URL: direct, or stremio-server HLS.
-4. Shell starts mpv with that URL + preferred audio/subtitle languages + resume position.
-5. mpv overlay handles controls; progress goes back to hub-server every few seconds.
-
-## API sketch (hub-server, JSON over HTTP)
-
-| Endpoint | Purpose |
+| Module | Owns |
 |---|---|
-| `GET /api/home?profile=` | Rows for the home screen (continue watching, catalogs) |
-| `GET /api/catalog/:type/:id?skip=` | Catalog page |
-| `GET /api/meta/:type/:id` | Title details + episodes |
-| `GET /api/streams/:type/:id` | Ranked, labelled streams |
-| `POST /api/play` | Resolve chosen stream -> playable URL (direct or transcode) |
-| `POST /api/progress` | Position updates |
-| `GET /img/:size/:url-hash` | Resized image |
-| `GET /api/search?q=` | Search across add-ons |
-| `WS /api/events` | Push to the Pi: Send to TV, phone keyboard text, remote keys |
-| `GET /` | Phone web app |
+| `main.rs` | Startup: config, skin, threads, Slint callbacks, `--snapshot`, `--splash`, `--config` |
+| `app.rs` | `App` state, pages, focus sync, posters/backdrops (LRU), input dispatch, `Msg` inbox |
+| `nav.rs` | Focus movement (pure, unit-tested) |
+| `details.rs` | Title page, stream picker, play request (`/tmp/hub-play.json`), Up next, My list |
+| `search.rs` | Search tab + on-screen keyboard, YouTube playback |
+| `settings/` | Settings page (`mod.rs`), saved preferences (`prefs.rs`), Stremio sign-in (`login.rs`), device facts + QR (`sysinfo.rs`) |
+| `skin.rs` | Skins: load `skin.toml`, apply to the `Theme` global |
+| `saver.rs` | Screensaver, black screen |
+| `games.rs` · `nowplaying.rs` · `remote.rs` · `status.rs` · `system.rs` | Games tab, Bluetooth Now Playing, remote socket, status bar, launching apps / power |
+| `content.rs` | HTTP to hub-server, image loader threads |
+| `ui/app.slint` | The whole UI; `Theme` = the skin contract |
 
-## Tech stack
+Threads never touch the UI: they push a `Msg` into `INBOX` and wake the UI thread
+(`invoke_inbox`), which handles it in `main.rs`.
 
-| Area | Choice |
+## Setups
+
+| | Standalone | Split |
+|---|---|---|
+| hub-server | on the TV box (`hub-server.service`, localhost) | on a home server (Docker) |
+| Torrents | built-in engine (`engine.url = "builtin"`) | stremio-server, or the built-in engine |
+| Transcoding (HEVC → H.264) | only if ffmpeg is installed and the board is fast enough | ffmpeg on the server |
+| YouTube | if yt-dlp is installed | yt-dlp on the server |
+| Good for | Pi 4 / Pi 5 / x86 mini PCs | Pi 3 and other small boards |
+
+Features follow what's available: no ffmpeg → streams that need conversion are hidden; no yt-dlp →
+no YouTube row; no `games.pc_host` → no Games tab.
+
+Measured on a Pi 3 (32-bit), standalone hub-server with the built-in engine: 9 MB idle, 23–26 MB
+streaming; with `engine_download_mbps = 20` it delivers ~4.5 Mbit/s (enough for 720p / light 1080p;
+the SD card is the limit). Pi 4/5 with Ethernet: no such limit.
+
+## Files on a device
+
+| Path | What |
 |---|---|
-| Language | Rust (stable), Cargo workspace |
-| UI | Slint (`.slint` markup + Rust), FemtoVG renderer |
-| Async / HTTP | tokio, reqwest (rustls), axum |
-| Storage | SQLite on the server; Pi keeps only a small config file |
-| Player | mpv 0.35 (Pi OS package) |
-| Gamepad | gilrs |
-| i18n | Slint `@tr()` + gettext catalogs (en, pt-BR) |
-| Build for Pi | Docker on the home server, Debian bookworm armhf sysroot, target `armv7-unknown-linux-gnueabihf` |
-| Deploy | rsync + systemd units |
+| `/opt/rust-hub/bin` | `rust-hub`, `hub-remote`, `hub-home-button`, `hub-server` (standalone), scripts |
+| `/opt/rust-hub/share` | `player/` (hub.lua, input.conf), `skins/` |
+| `/etc/rust-hub/hub.toml` | Configuration (example: `config/hub.example.toml`) |
+| `/etc/rust-hub/server-key` | Shared key between the box and hub-server |
+| `~/.config/rust-hub/` | User choices: `settings.json`, own `skins/`, learned PC MAC |
+| `/var/lib/hub-remote/key` | Phone remote pairing key |
+| `/etc/systemd/system/*.service` | Units from `system/units` (`@USER@` filled in by the installer) |
+| `/etc/nftables-rust-hub.nft` | Firewall (home network only) |
+
+## Repository
+
+| Folder | What |
+|---|---|
+| `crates/` | Rust code |
+| `system/` | Everything installed on the device besides binaries: scripts (`bin/`), player (`player/`), units (`units/`), firewall |
+| `skins/` | Built-in skins (`default`, `oled`, `sunset`) |
+| `config/` | `hub.example.toml` |
+| `deploy/` | `bundle.sh` (build), `install.sh` (on the device), `deploy.sh` (both), server Docker files |
+| `docs/` | Design docs, decisions, security, skins, install |
 
 ## Security
 
-- Everything LAN only. hub-server not exposed to the internet.
-- Phone web app and Pi share a token (QR code on the TV to pair a phone).
-- Stremio account token stored only on the server.
+Summary (details and tests: [12-security.md](12-security.md)): hub-server needs the shared key on
+every route; it only fetches public internet addresses (no SSRF); torrent engine links are signed
+per file; the player only takes http(s) links; network-facing C programs run sandboxed; the phone
+remote needs pairing; the firewall lets only the home network in.

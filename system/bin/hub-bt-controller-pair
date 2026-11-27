@@ -1,0 +1,25 @@
+#!/bin/sh
+# Pair a new game controller (Rust-HUB Settings → Bluetooth → Pair a controller).
+# Scans for 60 s and pairs + trusts + connects the first gamepad that is in pairing mode
+# (Xbox: hold the pair button until the logo flashes fast). Run by hub-bt-pair-controller.service.
+set -u
+WINDOW=60
+timeout "$WINDOW" bt-agent -c NoInputNoOutput >/dev/null 2>&1 &
+bluetoothctl pairable on >/dev/null
+bluetoothctl --timeout "$WINDOW" scan on >/dev/null 2>&1 &
+end=$(( $(date +%s) + WINDOW ))
+while [ "$(date +%s)" -lt "$end" ]; do
+  for mac in $(bluetoothctl devices | awk '{print $2}'); do
+    info=$(bluetoothctl info "$mac")
+    echo "$info" | grep -q "Icon: input-gaming" || continue
+    echo "$info" | grep -q "Paired: yes" && continue
+    if bluetoothctl pair "$mac" && bluetoothctl trust "$mac" && bluetoothctl connect "$mac"; then
+      echo "hub-bt-controller-pair: paired $mac"
+      end=0
+      break
+    fi
+  done
+  sleep 2
+done
+bluetoothctl scan off >/dev/null 2>&1
+bluetoothctl pairable off >/dev/null

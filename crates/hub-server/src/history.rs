@@ -63,6 +63,21 @@ impl History {
         }
     }
 
+    /// Forget everything (Settings → Clear Continue watching).
+    pub async fn clear(&self) {
+        let mut map = self.map.lock().await;
+        map.clear();
+        self.save(&map).await;
+    }
+
+    /// Forget one title (Y on a Continue watching card).
+    pub async fn remove(&self, id: &str) {
+        let mut map = self.map.lock().await;
+        if map.remove(id).is_some() {
+            self.save(&map).await;
+        }
+    }
+
     /// Record progress. `next` = the following episode (video_id, label, title) when this one is done.
     pub async fn update(&self, p: Progress, next: Option<(String, String, String)>) {
         let mut map = self.map.lock().await;

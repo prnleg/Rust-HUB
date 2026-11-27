@@ -9,6 +9,7 @@ use serde_json::Value;
 use crate::images;
 
 const ITEMS_PER_ROW: usize = 25;
+const MAX_ROWS: usize = 12;
 
 #[derive(Deserialize)]
 struct Manifest {
@@ -30,6 +31,8 @@ struct CatalogDef {
 
 #[derive(Deserialize, Clone)]
 struct Extra {
+    #[serde(default)]
+    name: String,
     #[serde(default, rename = "isRequired")]
     is_required: bool,
 }
@@ -41,7 +44,7 @@ struct CatalogResp {
 }
 
 /// Fields we use from a catalog entry (Cinemeta sends many more).
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 struct MetaPreview {
     id: String,
     #[serde(rename = "type")]
@@ -209,8 +212,12 @@ pub async fn build_home(http: &reqwest::Client, manifests: &[String]) -> Home {
             .collect::<Vec<_>>()
     };
     // Home: the first two catalogs of each kind, interleaved (popular movies, popular series, ...).
-    let movies = by_kind("movie");
-    let series = by_kind("series");
+    // A signed-in account can bring many catalogs: at most 12 rows per tab (the Pi builds every
+    // card of every tab once).
+    let mut movies = by_kind("movie");
+    let mut series = by_kind("series");
+    movies.truncate(MAX_ROWS);
+    series.truncate(MAX_ROWS);
     let mut home_rows = Vec::new();
     for i in 0..2 {
         if let Some(r) = movies.get(i) {
@@ -341,4 +348,86 @@ pub fn to_item_value(m: &Value) -> Item {
         runtime: st("runtime"),
     };
     to_item(p)
+}
+
+/// Search every add-on catalog that supports `search` (Cinemeta and others): one Movies row and
+/// one Series row, merged in add-on order, duplicates removed.
+pub async fn search(http: &reqwest::Client, manifests: &[String], query: &str) -> Tab {
+    let fetched = join_all(
+        manifests
+            .iter()
+            .map(|u| async move { (u, fetch_json::<Manifest>(http, u).await) }),
+    )
+    .await;
+    let mut cats = Vec::new();
+    for (url, m) in fetched {
+        let Ok(m) = m else { continue };
+        for def in m.catalogs {
+            if (def.kind == "movie" || def.kind == "series")
+                && def.extra.iter().any(|e| e.name == "search")
+                // one search catalog per add-on and type is enough
+                && !cats.iter().any(|c: &Catalog| c.base == base_url(url) && c.def.kind == def.kind)
+            {
+                cats.push(Catalog {
+                    addon: m.name.clone(),
+                    base: base_url(url),
+                    def,
+                });
+            }
+        }
+    }
+    let q = percent(query);
+    let results = join_all(cats.iter().map(|c| {
+        let url = format!(
+            "{}/catalog/{}/{}/search={q}.json",
+            c.base, c.def.kind, c.def.id
+        );
+        async move {
+            match fetch_json::<CatalogResp>(http, &url).await {
+                Ok(r) => (c.def.kind.clone(), r.metas),
+                Err(e) => {
+                    eprintln!("search {url}: {e}");
+                    (c.def.kind.clone(), Vec::new())
+                }
+            }
+        }
+    }))
+    .await;
+    let mut rows = Vec::new();
+    for (kind, title) in [("movie", "Movies"), ("series", "Series")] {
+        let mut items: Vec<Item> = Vec::new();
+        for (_, metas) in results.iter().filter(|(k, _)| k == kind) {
+            for m in metas {
+                if m.name.is_empty() || items.iter().any(|i| i.id == m.id) {
+                    continue;
+                }
+                items.push(to_item(m.clone()));
+            }
+        }
+        // Titles with artwork first (the obscure ones usually have none); order kept otherwise.
+        items.sort_by_key(|i| i.poster.is_none());
+        items.truncate(ITEMS_PER_ROW);
+        rows.push(Row {
+            title: title.into(),
+            wide: false,
+            items,
+        });
+    }
+    Tab {
+        name: "Search".into(),
+        rows,
+    }
+}
+
+/// Percent-encode a search text for an add-on URL path segment.
+pub fn percent(s: &str) -> String {
+    s.bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect()
 }

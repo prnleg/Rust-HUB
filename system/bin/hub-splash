@@ -1,0 +1,9 @@
+#!/bin/sh
+# Full-screen card on the framebuffer while Games / AirPlay take over the screen.
+# Rendered by rust-hub's software renderer (same look and font as the shell); the process exits
+# right after drawing (nothing stays in RAM). The next app draws over it.
+#   hub-splash "Title" "Text" "Hint"
+T=/dev/tty1
+printf '\033[?25l\033[2J' > "$T" 2>/dev/null
+setterm --cursor off --blank 0 < "$T" > "$T" 2>/dev/null
+exec /opt/rust-hub/bin/rust-hub --splash "$@"

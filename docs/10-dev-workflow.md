@@ -1,51 +1,44 @@
 # 10 · Dev workflow
 
-## Layout (planned)
+Layout of the repository and of a device: [03-architecture.md](03-architecture.md).
+Getting started and house rules: [CONTRIBUTING.md](../CONTRIBUTING.md).
 
-```
-rust-hub/
-  README.md
-  docs/                       this documentation
-  Cargo.toml                  workspace
-  crates/hub-protocol/        shared types (Stremio + our API)
-  crates/rust-hub/            the shell (Slint UI) - Pi + Mac
-  crates/hub-server/          server (Docker)
-  mpv/                        mpv.conf + overlay Lua script
-  deploy/                     systemd units, Dockerfiles, build-pi.sh, deploy.sh
-```
+## On a computer (UI development)
 
-## Mac (UI development)
-
-- Rust: `~/.cargo/bin` (add to PATH: `export PATH="$HOME/.cargo/bin:$PATH"` in `~/.zshrc`).
-- Run the shell in a window: `cargo run -p rust-hub` (keyboard arrows/Enter/Esc = controller; a USB/BT
-  Xbox controller on the Mac works too via gilrs).
-- Demo data built in for now (`src/demo.rs`), so the UI works without the server.
-- Keys: arrows = move, Enter = A, Esc/Backspace = B, `[` `]` (or q/e) = LB/RB, h = Xbox button.
-- Headless screenshot (no window, works over SSH):
+- Run the shell in a window: `cargo run -p rust-hub -- --demo` (keyboard arrows/Enter/Esc =
+  controller; a USB/BT Xbox controller works too via gilrs).
+- Keys: arrows = move, Enter = A, Esc/Backspace = B, `[` `]` (or q/e) = LB/RB, h = Xbox button,
+  y = Y.
+- Headless screenshot (works over SSH, also on the device):
   `cargo run -p rust-hub -- --snapshot out.png down right right select`
-  (actions: up down left right select back prev-tab next-tab home).
+  (actions: up down left right select back prev-tab next-tab home option, `type:text`, `np-demo`).
+  `RUST_HUB_SKIN=<id>` and `RUST_HUB_CONFIG=<file>` to try skins / configs.
+- hub-server locally: `cargo run -p hub-server` (standalone defaults: 127.0.0.1:7070, built-in
+  engine only with `--features torrent`).
 
-## Pi build + deploy
+## Build + install on a device
 
-1. `deploy/build-pi.sh`: sends the source to the home server, builds in a Docker image
-   (Debian bookworm + armhf sysroot) for `armv7-unknown-linux-gnueabihf`, release, stripped.
-2. `deploy/deploy.sh`: rsync binary + assets to the Pi, `systemctl restart rust-hub`.
-3. Never compile on the Pi.
+1. `deploy/local.env` (copy of `local.env.example`): your TV box, its CPU, where to build.
+2. `deploy/bundle.sh <armv7|aarch64> [--with-server]`: cross-compiles in Docker
+   (`deploy/Dockerfile.cross`, Debian Bookworm sysroot) and assembles `dist/rust-hub-<arch>/`.
+3. `deploy/install.sh` runs on the device (installs to `/opt/rust-hub`, units, firewall).
+4. `deploy/deploy.sh [start]` = 2 + 3 for the machines in `local.env` (+ the server key in a split
+   setup). Never compile on a Pi 3.
 
-## Server
+## Server (split setup)
 
-- `~/rust-hub-server/docker-compose.yml` on 192.168.15.3, CPU-limited, LAN only.
-- `docker compose up -d --build`.
+- `deploy/deploy-server.sh`: builds the hub-server Docker image on `SERVER_HOST`, creates the
+  shared key, starts the container (IPv4 only, low CPU priority, 1 GB RAM).
 
 ## Testing
 
-- Unit tests for parsing/ranking (stream labels, playback decision) run on the Mac: `cargo test`.
-- Every phase has a TV checklist in `05-phases.md`; the owner reports what the TV shows.
-- Performance numbers (RAM, CPU, FPS) recorded in `02-current-state.md` per phase.
+- `cargo test --workspace` (navigation, config, skins, SSRF guard, links, dates).
+- UI: `--snapshot` screenshots; player overlay: mpv on the device (`HUB_OSD_DUMP`).
+- Security tests: [12-security.md](12-security.md) — re-run after changing anything network-facing.
+- TV checklists in [11-next.md](11-next.md).
 
 ## Conventions
 
-- Rust 2024 edition, `cargo fmt` + `cargo clippy` clean.
-- Small commits; commit only when the owner asks (project rule).
-- Same Pi rules as raspi-hub (its `CLAUDE.md`): no reboots while the owner is away,
-  back up system files, heavy work at low priority, log changes in `SETUP_LOG.md`.
+- Rust 2024 edition, `cargo fmt` + `cargo clippy` clean, CI on every push.
+- Small commits; behaviour changes get a line in `07-decisions.md`.
+- No personal data in the repo: it goes in `/etc/rust-hub/hub.toml` / `deploy/local.env`.

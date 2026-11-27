@@ -55,7 +55,7 @@ Cost on the Pi: negligible (profiles live in the server DB; the Pi holds the cur
 | Phone web app: d-pad, back, home, play/pause, seek, volume | v1 | 6 |
 | Phone keyboard: type into the TV's search field | v1 | 6 |
 | Send to TV: paste/share a link (YouTube, direct video, magnet, IMDb/Stremio link) | v1 | 6 |
-| iOS Shortcut "Play on Sala TV" in the share sheet | v1 | 6 |
+| iOS Shortcut "Play on the device name" in the share sheet | v1 | 6 |
 | Pair phone with QR code on the TV | v1 | 6 |
 | Now-playing card on the phone | later | 8 |
 
@@ -101,5 +101,6 @@ Cost on the Pi: negligible (profiles live in the server DB; the Pi holds the cur
 IPTV (M3U + EPG) · Jellyfin · music (Subsonic) · photos (Immich). None are used today.
 
 ## Polish backlog (owner notes)
-- Player overlay / menus: smoother opening (short fade + slide) — 2026-11-26.
+Current list: [11-next.md](11-next.md).
+- Player overlay / menus: smoother opening (short fade + slide) — 2026-11-26 ✅ done 2026-11-27.
 - Screensaver clock: small dot artifacts on very large text (R13).

@@ -1,0 +1,26 @@
+# Warm and round, with bigger posters.
+name = "Sunset"
+author = "Rust-HUB"
+description = "Warm colours, round shapes, larger posters."
+
+[colors]
+background = "#1A1014"
+surface = "#2B1C22"
+text = "#FFF3EA"
+text_dim = "#C9AFA3"
+accent = "#FF8A5B"
+focus = "#FF8A5B"
+focus_text = "#1A1014"
+
+[shape]
+roundness = 1.8
+
+[layout]
+poster_width = 140
+poster_height = 210
+card_gap = 26
+focus_grow = 8
+tabs = "pill"
+
+[motion]
+speed = 1.4

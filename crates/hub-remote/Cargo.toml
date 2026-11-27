@@ -1,0 +1,10 @@
+[package]
+name = "hub-remote"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Rust-HUB phone remote: a tiny web page on the TV box (port 8080)"
+
+[dependencies]
+hub-config = { path = "../hub-config" }

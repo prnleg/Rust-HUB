@@ -31,6 +31,11 @@ export struct EpisodeCard {
     sub: string,
 }
 
+export struct SettingRow {
+    label: string,
+    value: string,
+}
+
 export struct StreamLine {
     quality: string,
     codec: string,
@@ -39,33 +44,58 @@ export struct StreamLine {
     title: string,
 }
 
-// One tab's content. kind: 0 = media rows, 1 = launcher (title + text), 2 = button menu.
+// One tab's content. kind: 0 = media rows, 1 = launcher (title + text), 2 = button menu,
+// 3 = search (keyboard + rows), 4 = settings list (buttons = labels, values = right column).
 export struct Page {
     kind: int,
     rows: [Row],
     title: string,
     text: string,
     buttons: [string],
+    values: [string],
 }
 
-global Theme {
-    out property <color> bg: #0E0F12;
-    out property <color> surface: #1A1C21;
-    out property <color> text: #F2F3F5;
-    out property <color> text-dim: #A3A7B0;
-    out property <color> accent: #4C8DFF;
-    out property <length> margin: 48px;
-    out property <length> row-height: 280px;
-    out property <duration> anim: 150ms;
+// The skin contract: every look-related value. Rust-HUB sets these from the active skin's
+// skin.toml at start and when the skin changes (skin.rs); these are the "default" skin's values.
+// Docs: docs/skins.md.
+export global Theme {
+    // colours
+    in-out property <color> bg: #0E0F12;
+    in-out property <color> surface: #1A1C21;
+    in-out property <color> text: #F2F3F5;
+    in-out property <color> text-dim: #A3A7B0;
+    in-out property <color> accent: #4C8DFF;
+    in-out property <color> focus: #F2F3F5;        // fill of focused buttons / ring of focused cards
+    in-out property <color> focus-text: #0E0F12;   // text on a focused button
+    // shape
+    in-out property <float> roundness: 1.0;        // multiplies every corner radius (0 = square)
+    // layout
+    in-out property <length> margin: 48px;
+    in-out property <length> row-height: 280px;
+    in-out property <length> poster-w: 128px;
+    in-out property <length> poster-h: 192px;
+    in-out property <length> wide-w: 240px;
+    in-out property <length> wide-h: 135px;
+    in-out property <length> card-gap: 22px;
+    in-out property <length> focus-grow: 6px;      // how much a focused card grows
+    in-out property <bool> tab-pill;               // selected tab: pill instead of underline
+    // text
+    in-out property <string> font: "Inter";
+    // background picture behind the menus (optional)
+    in-out property <image> background;
+    in-out property <bool> has-background;
+    in-out property <float> background-dim: 0.6;
+    // motion
+    in-out property <duration> anim: 150ms;
 }
 
 component CardView inherits Rectangle {
     in property <Card> card;
     in property <bool> wide;
     in property <bool> focused;
-    property <length> grow: focused ? 6px : 0px;
-    width: wide ? 240px : 128px;
-    height: wide ? 135px : 192px;
+    property <length> grow: focused ? Theme.focus-grow : 0px;
+    width: wide ? Theme.wide-w : Theme.poster-w;
+    height: wide ? Theme.wide-h : Theme.poster-h;
 
     inner := Rectangle {
         x: -root.grow;
@@ -118,9 +148,9 @@ component CardView inherits Rectangle {
         y: inner.y - 3px;
         width: inner.width + 6px;
         height: inner.height + 6px;
-        border-radius: 11px;
+        border-radius: 11px * Theme.roundness;
         border-width: 3px;
-        border-color: Theme.text;
+        border-color: Theme.focus;
     }
 }
 
@@ -128,7 +158,7 @@ component RowView inherits Rectangle {
     in property <Row> data;
     in property <int> focus-col;
     in property <bool> active;
-    property <length> step: (root.data.wide ? 240px : 128px) + 22px;
+    property <length> step: (root.data.wide ? Theme.wide-w : Theme.poster-w) + Theme.card-gap;
     height: Theme.row-height;
 
     Text {
@@ -154,13 +184,36 @@ component RowView inherits Rectangle {
     }
 }
 
+// On-screen keyboard: `grid` keys in rows of 6, then wide keys (2 columns each). key = focus (-1 none).
+component Keyboard inherits Rectangle {
+    in property <[string]> keys;
+    in property <int> key: -1;
+    in property <int> grid: 36;
+    for k[ki] in root.keys: Rectangle {
+        property <bool> focused: ki == root.key;
+        x: (ki < root.grid ? Math.mod(ki, 6) : (ki - root.grid) * 2) * 62px;
+        y: (ki < root.grid ? Math.floor(ki / 6) : root.grid / 6) * 62px;
+        width: ki < root.grid ? 56px : 118px;
+        height: 56px;
+        border-radius: 10px * Theme.roundness;
+        background: self.focused ? Theme.focus : Theme.surface;
+        animate background { duration: 90ms; }
+        Text {
+            text: k;
+            color: parent.focused ? Theme.focus-text : Theme.text;
+            font-size: ki < root.grid ? 24px : 17px;
+            font-weight: 600;
+        }
+    }
+}
+
 component TabItem inherits Rectangle {
     in property <string> label;
     in property <bool> selected;
     in property <bool> focused;
     height: 40px;
-    border-radius: 20px;
-    background: root.focused ? Theme.text : transparent;
+    border-radius: 20px * Theme.roundness;
+    background: root.focused ? Theme.focus : (Theme.tab-pill && root.selected ? Theme.surface : transparent);
     animate background { duration: 160ms; easing: ease-in-out; }
 
     HorizontalLayout {
@@ -172,14 +225,14 @@ component TabItem inherits Rectangle {
             font-size: 19px;
             // Same weight for every tab: a bold selected tab changes width and shifts its neighbours.
             font-weight: 600;
-            color: root.focused ? Theme.bg : (root.selected ? Theme.text : Theme.text-dim);
+            color: root.focused ? Theme.focus-text : (root.selected ? Theme.text : Theme.text-dim);
             animate color { duration: 160ms; easing: ease-in-out; }
         }
     }
 
     // Underline grows/shrinks instead of popping in.
     Rectangle {
-        property <length> w: root.selected && !root.focused ? 24px : 0px;
+        property <length> w: root.selected && !root.focused && !Theme.tab-pill ? 24px : 0px;
         x: (parent.width - self.width) / 2;
         y: parent.height - 4px;
         width: self.w;
@@ -192,7 +245,7 @@ component TabItem inherits Rectangle {
 
 export component AppWindow inherits Window {
     title: "Rust-HUB";
-    default-font-family: "Inter";
+    default-font-family: Theme.font;
     preferred-width: 1280px;
     preferred-height: 720px;
     background: Theme.bg;
@@ -212,6 +265,12 @@ export component AppWindow inherits Window {
     in property <string> toast;
     // Non-empty while handing the screen to another app: fade to black + message.
     in property <string> launching;
+    // Small hint under the hero text (e.g. "Y  Remove from Continue watching")
+    in property <string> card-hint;
+    // --splash: full-screen card shown while Games / AirPlay take over the screen
+    in property <string> splash-title;
+    in property <string> splash-text;
+    in property <string> splash-hint;
     // Title page
     in property <bool> d-open;
     in property <string> d-title;
@@ -226,6 +285,50 @@ export component AppWindow inherits Window {
     in property <int> d-col1;
     in property <int> d-col2;
     // Stream picker
+    // Search page: keyboard keys, focused key (-1 = focus elsewhere), typed text, status line
+    in property <[string]> s-keys;
+    in property <int> s-key: -1;
+    in property <string> s-query;
+    in property <string> s-status;
+
+    // Settings tab: categories (left), rows of the selected category (right)
+    in property <[string]> set-cats;
+    in property <int> set-cat;
+    in property <bool> set-cat-focus;
+    in property <[SettingRow]> set-rows;
+    in property <int> set-row: -1;
+    in property <string> set-hint;
+
+    // Phone remote pairing code (Settings → System → Phone remote)
+    in-out property <bool> qr-open;
+    in property <image> qr-image;
+    in property <string> qr-url;
+
+    // Bluetooth speaker: Now Playing
+    in property <bool> np-open;
+    in property <string> np-title;
+    in property <string> np-artist;
+    in property <string> np-album;
+    in property <string> np-device;
+    in property <bool> np-playing;
+    in property <float> np-progress;
+    in property <string> np-pos;
+    in property <string> np-dur;
+    in property <image> np-cover;
+    in property <bool> np-has-cover;
+    in property <image> np-bg;
+    in property <bool> np-has-bg;
+
+    // Stremio sign-in screen
+    in property <bool> l-open;
+    in property <[string]> l-keys;
+    in property <int> l-key: -1;
+    in property <int> l-field;
+    in property <string> l-email;
+    in property <string> l-pass;
+    in property <string> l-status;
+    in property <bool> l-busy;
+
     in property <bool> p-open;
     in property <[StreamLine]> p-items;
     in property <int> p-index;
@@ -247,6 +350,8 @@ export component AppWindow inherits Window {
     in property <image> saver-b;
     in property <bool> saver-use-b;
     in property <string> saver-title;
+    // After 30 min idle: everything fades out, plain black
+    in-out property <bool> saver-dark;
 
     callback action(string);
     // Content plumbing (Rust -> Rust through the UI thread)
@@ -256,6 +361,18 @@ export component AppWindow inherits Window {
     // Focused title's backdrop (1920x450, fades baked in on the server)
     in property <image> hero-image;
     in property <bool> has-hero-image;
+
+    // Skin background picture (optional), dimmed toward the background colour.
+    if Theme.has-background: Image {
+        width: parent.width;
+        height: parent.height;
+        source: Theme.background;
+        image-fit: cover;
+    }
+    if Theme.has-background: Rectangle {
+        background: Theme.bg;
+        opacity: Theme.background-dim;
+    }
 
     keys := FocusScope {
         key-pressed(event) => {
@@ -268,6 +385,7 @@ export component AppWindow inherits Window {
             if (event.text == "[" || event.text == "q") { root.action("prev-tab"); return accept; }
             if (event.text == "]" || event.text == "e") { root.action("next-tab"); return accept; }
             if (event.text == "h") { root.action("home"); return accept; }
+            if (event.text == "y") { root.action("option"); return accept; }
             reject
         }
     }
@@ -319,6 +437,13 @@ export component AppWindow inherits Window {
                     color: Theme.text-dim;
                     font-size: 18px;
                 }
+                if pi == root.page-index && !root.in-tabs && root.card-hint != "": Text {
+                    x: Theme.margin;
+                    y: 268px;
+                    text: root.card-hint;
+                    color: Theme.text-dim;
+                    font-size: 15px;
+                }
                 Text {
                     x: Theme.margin;
                     y: 182px;
@@ -353,13 +478,161 @@ export component AppWindow inherits Window {
                 }
             }
 
+        // Search: keyboard on the left, result rows (Movies / Series) on the right.
+        if page.kind == 3: Rectangle {
+            Rectangle {
+                x: Theme.margin;
+                y: 96px;
+                width: 6 * 62px - 6px;
+                height: 52px;
+                border-radius: 10px * Theme.roundness;
+                background: Theme.surface;
+                Text {
+                    x: 16px;
+                    width: parent.width - 32px;
+                    text: root.s-query == "" ? @tr("Search") : root.s-query + "▏";
+                    color: root.s-query == "" ? Theme.text-dim : Theme.text;
+                    font-size: 22px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+            Keyboard {
+                x: Theme.margin;
+                y: 168px;
+                keys: root.s-keys;
+                key: pi == root.page-index ? root.s-key : -1;
+                grid: 36;
+            }
+            // Status: in the results area while it's empty, else small inside the search box.
+            if page.rows.length == 0: Text {
+                x: Theme.margin + 6 * 62px + 34px;
+                y: 108px;
+                text: root.s-status;
+                color: Theme.text-dim;
+                font-size: 22px;
+            }
+            if page.rows.length > 0 && root.s-status != "": Text {
+                x: Theme.margin + 6 * 62px - 6px - self.width - 14px;
+                y: 96px + (52px - self.height) / 2;
+                text: root.s-status;
+                color: Theme.text-dim;
+                font-size: 15px;
+            }
+            // Plain (square) clip: cards scrolled left must not cover the keyboard.
+            Rectangle {
+                x: Theme.margin + 6 * 62px + 26px;
+                y: 92px;
+                width: parent.width - self.x;
+                height: parent.height - self.y;
+                clip: true;
+                // Two rows fit; from the third row on, earlier rows slide up.
+                Rectangle {
+                    y: -Math.max(0, (pi == root.page-index && root.s-key < 0 ? root.row-index : 0) - 1) * Theme.row-height;
+                    animate y { duration: Theme.anim; easing: ease-out; }
+                    for row[r] in page.rows: RowView {
+                        x: 8px;
+                        y: r * Theme.row-height;
+                        width: root.width;
+                        data: row;
+                        focus-col: pi == root.page-index ? root.cols[r] : 0;
+                        active: pi == root.page-index && !root.in-tabs && root.s-key < 0 && r == root.row-index;
+                    }
+                }
+            }
+            // Focused result (YouTube thumbnails have no title in the picture).
+            if pi == root.page-index && root.s-key < 0 && !root.in-tabs && page.rows.length > 0: VerticalLayout {
+                x: Theme.margin;
+                y: 618px;
+                width: 6 * 62px - 6px;
+                spacing: 4px;
+                Text {
+                    text: root.hero.title;
+                    color: Theme.text;
+                    font-size: 19px;
+                    font-weight: 600;
+                    wrap: word-wrap;
+                    max-height: 50px;
+                    overflow: elide;
+                }
+                Text {
+                    text: root.hero.meta;
+                    color: Theme.text-dim;
+                    font-size: 15px;
+                    overflow: elide;
+                }
+            }
+        }
+
+        if page.kind == 4: Rectangle {
+            property <bool> here: pi == root.page-index && !root.in-tabs;
+            // Categories
+            for c[ci] in root.set-cats: Rectangle {
+                property <bool> selected: ci == root.set-cat;
+                property <bool> focused: parent.here && root.set-cat-focus && self.selected;
+                x: Theme.margin;
+                y: 100px + ci * 58px;
+                width: 230px;
+                height: 48px;
+                border-radius: 10px * Theme.roundness;
+                background: self.focused ? Theme.focus : (self.selected ? Theme.surface : transparent);
+                animate background { duration: 120ms; }
+                Text {
+                    x: 18px;
+                    text: c;
+                    color: parent.focused ? Theme.focus-text : (parent.selected ? Theme.text : Theme.text-dim);
+                    font-size: 20px;
+                    font-weight: parent.selected ? 600 : 400;
+                    vertical-alignment: center;
+                }
+            }
+            // Rows of the selected category
+            for r[ri] in root.set-rows: Rectangle {
+                property <bool> focused: parent.here && ri == root.set-row;
+                x: Theme.margin + 260px;
+                y: 100px + ri * 62px;
+                width: parent.width - self.x - Theme.margin;
+                height: 52px;
+                border-radius: 10px * Theme.roundness;
+                background: self.focused ? Theme.focus : Theme.surface;
+                animate background { duration: 120ms; }
+                Text {
+                    x: 20px;
+                    text: r.label;
+                    color: parent.focused ? Theme.focus-text : Theme.text;
+                    font-size: 19px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+                Text {
+                    x: 300px;
+                    width: parent.width - self.x - 20px;
+                    text: r.value;
+                    color: parent.focused ? #3A3D44 : Theme.text-dim;
+                    font-size: 17px;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+            Text {
+                x: Theme.margin + 260px;
+                y: 100px + root.set-rows.length * 62px + 10px;
+                width: parent.width - self.x - Theme.margin;
+                text: parent.here ? root.set-hint : "";
+                color: Theme.text-dim;
+                font-size: 16px;
+                wrap: word-wrap;
+            }
+        }
+
         if page.kind == 1: Rectangle {
                 Rectangle {
                     x: (parent.width - self.width) / 2;
                     y: 200px;
                     width: 640px;
                     height: 300px;
-                    border-radius: 16px;
+                    border-radius: 16px * Theme.roundness;
                     background: Theme.surface;
                     border-width: root.in-tabs ? 0px : 3px;
                     border-color: Theme.text;
@@ -410,14 +683,14 @@ export component AppWindow inherits Window {
                 for b[bi] in page.buttons: Rectangle {
                     property <bool> focused: pi == root.page-index && !root.in-tabs && root.cols[0] == bi;
                     width: 300px;
-                    border-radius: 14px;
-                    background: self.focused ? Theme.text : Theme.surface;
+                    border-radius: 14px * Theme.roundness;
+                    background: self.focused ? Theme.focus : Theme.surface;
                     animate background { duration: 140ms; }
                     Text {
                         text: b;
                         font-size: 22px;
                         font-weight: 600;
-                        color: parent.focused ? Theme.bg : Theme.text;
+                        color: parent.focused ? Theme.focus-text : Theme.text;
                         animate color { duration: 140ms; }
                     }
                 }
@@ -570,8 +843,8 @@ export component AppWindow inherits Window {
             alignment: start;
             for b[i] in root.d-buttons: btn := Rectangle {
                 property <bool> focused: !root.p-open && root.d-row == 0 && root.d-col0 == i;
-                border-radius: 26px;
-                background: self.focused ? Theme.text : Theme.surface;
+                border-radius: 26px * Theme.roundness;
+                background: self.focused ? Theme.focus : Theme.surface;
                 animate background { duration: 140ms; }
                 HorizontalLayout {
                     padding-left: 28px;
@@ -581,7 +854,7 @@ export component AppWindow inherits Window {
                         text: (i == 0 ? "▶  " : "") + b;
                         font-size: 20px;
                         font-weight: 600;
-                        color: btn.focused ? Theme.bg : Theme.text;
+                        color: btn.focused ? Theme.focus-text : Theme.text;
                     }
                 }
             }
@@ -597,8 +870,8 @@ export component AppWindow inherits Window {
             for sn[i] in root.d-seasons: pill := Rectangle {
                 property <bool> focused: !root.p-open && root.d-row == 1 && root.d-col1 == i;
                 property <bool> current: root.d-col1 == i;
-                border-radius: 20px;
-                background: self.focused ? Theme.text : (self.current ? #2A2D35 : transparent);
+                border-radius: 20px * Theme.roundness;
+                background: self.focused ? Theme.focus : (self.current ? #2A2D35 : transparent);
                 animate background { duration: 140ms; }
                 HorizontalLayout {
                     padding-left: 18px;
@@ -608,7 +881,7 @@ export component AppWindow inherits Window {
                         text: sn;
                         font-size: 18px;
                         font-weight: 600;
-                        color: pill.focused ? Theme.bg : (pill.current ? Theme.text : Theme.text-dim);
+                        color: pill.focused ? Theme.focus-text : (pill.current ? Theme.text : Theme.text-dim);
                     }
                 }
             }
@@ -628,7 +901,7 @@ export component AppWindow inherits Window {
                     y: 8px;
                     width: 260px;
                     height: 120px;
-                    border-radius: 10px;
+                    border-radius: 10px * Theme.roundness;
                     background: Theme.surface;
                     border-width: self.focused ? 3px : 0px;
                     border-color: Theme.text;
@@ -699,7 +972,7 @@ export component AppWindow inherits Window {
                         y: i * 76px;
                         width: parent.width - 40px;
                         height: 68px;
-                        border-radius: 10px;
+                        border-radius: 10px * Theme.roundness;
                         background: self.focused ? #23262E : transparent;
                         border-width: self.focused ? 2px : 0px;
                         border-color: Theme.text;
@@ -758,12 +1031,252 @@ export component AppWindow inherits Window {
     }
 
     // ---------- toast ----------
+    // ---------- Now Playing (Bluetooth speaker; over the pages, under toast / saver) ----------
+    Rectangle {
+        background: Theme.bg;
+        opacity: 0;
+        visible: root.np-open || self.opacity > 0;
+        states [
+            on when root.np-open: {
+                opacity: 1;
+                in { animate opacity { duration: 450ms; easing: ease-out; } }
+                out { animate opacity { duration: 300ms; easing: ease-in; } }
+            }
+        ]
+        if root.np-has-bg: Image {
+            width: parent.width;
+            height: parent.height;
+            source: root.np-bg;
+            image-fit: fill;
+        }
+        // Cover (rounded corners baked in by hub-server) or a plain tile with a note.
+        Rectangle {
+            x: 110px;
+            y: (parent.height - self.height) / 2 - 10px;
+            width: 340px;
+            height: 340px;
+            border-radius: 12px * Theme.roundness;
+            background: root.np-has-cover ? transparent : Theme.surface;
+            if root.np-has-cover: Image {
+                width: parent.width;
+                height: parent.height;
+                source: root.np-cover;
+                image-fit: fill;
+            }
+            if !root.np-has-cover: Text {
+                text: "♪";
+                color: Theme.text-dim;
+                font-size: 120px;
+            }
+        }
+        VerticalLayout {
+            x: 510px;
+            y: 0px;
+            width: parent.width - self.x - 90px;
+            height: parent.height;
+            alignment: center;
+            spacing: 10px;
+            Text {
+                text: root.np-device;
+                color: Theme.text-dim;
+                font-size: 18px;
+            }
+            Text {
+                text: root.np-title;
+                color: Theme.text;
+                font-size: 42px;
+                font-weight: 700;
+                wrap: word-wrap;
+                max-height: 110px;
+                overflow: elide;
+            }
+            Text {
+                text: root.np-artist;
+                color: Theme.text;
+                font-size: 26px;
+                overflow: elide;
+            }
+            Text {
+                text: root.np-album;
+                color: Theme.text-dim;
+                font-size: 20px;
+                overflow: elide;
+            }
+            Rectangle { height: 24px; }
+            Rectangle {
+                height: 6px;
+                border-radius: 3px;
+                background: #FFFFFF30;
+                Rectangle {
+                    x: 0px;
+                    width: parent.width * Math.max(0, Math.min(1, root.np-progress));
+                    border-radius: 3px;
+                    background: Theme.text;
+                    // No animation: one repaint per second keeps the Pi GPU idle.
+                }
+            }
+            HorizontalLayout {
+                Text {
+                    text: root.np-pos;
+                    color: Theme.text-dim;
+                    font-size: 17px;
+                }
+                Text {
+                    text: root.np-playing ? "" : @tr("Paused");
+                    color: Theme.text;
+                    font-size: 17px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                }
+                Text {
+                    text: root.np-dur;
+                    color: Theme.text-dim;
+                    font-size: 17px;
+                    horizontal-alignment: right;
+                }
+            }
+        }
+        Text {
+            x: (parent.width - self.width) / 2;
+            y: parent.height - 56px;
+            text: @tr("A  play / pause      ← →  previous / next      B  back to the menu");
+            color: #F2F3F590;
+            font-size: 16px;
+        }
+    }
+
+    // ---------- phone remote pairing code ----------
+    if root.qr-open: Rectangle {
+        background: Theme.bg;
+        HorizontalLayout {
+            alignment: center;
+            spacing: 60px;
+            VerticalLayout {
+                alignment: center;
+                Image {
+                    width: 300px;
+                    height: 300px;
+                    source: root.qr-image;
+                    image-rendering: pixelated;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                spacing: 14px;
+                Text {
+                    text: @tr("Phone remote");
+                    color: Theme.text;
+                    font-size: 36px;
+                    font-weight: 700;
+                }
+                Text {
+                    text: @tr("Scan with the phone camera to pair it.");
+                    color: Theme.text;
+                    font-size: 20px;
+                }
+                Text {
+                    text: @tr("Then add it to the home screen (Share → Add to Home Screen).");
+                    color: Theme.text-dim;
+                    font-size: 17px;
+                }
+                Text {
+                    text: root.qr-url;
+                    color: Theme.text-dim;
+                    font-size: 17px;
+                }
+                Rectangle { height: 20px; }
+                Text {
+                    text: @tr("Only show this code to people you trust: it controls the TV.");
+                    color: Theme.text-dim;
+                    font-size: 15px;
+                }
+                Text {
+                    text: @tr("Any button: close");
+                    color: Theme.accent;
+                    font-size: 16px;
+                }
+            }
+        }
+    }
+
+    // ---------- Stremio sign-in (over the pages) ----------
+    if root.l-open: Rectangle {
+        background: Theme.bg;
+        Text {
+            x: Theme.margin;
+            y: 64px;
+            text: @tr("Sign in to Stremio");
+            color: Theme.text;
+            font-size: 36px;
+            font-weight: 700;
+        }
+        for f[fi] in [
+            { label: @tr("Email"), value: root.l-email, empty: @tr("you@example.com") },
+            { label: @tr("Password"), value: root.l-pass, empty: "" },
+        ]: Rectangle {
+            property <bool> active: fi == root.l-field;
+            x: Theme.margin;
+            y: 150px + fi * 108px;
+            width: 520px;
+            height: 92px;
+            Text {
+                x: 0px;
+                y: 0px;
+                text: f.label;
+                color: parent.active ? Theme.text : Theme.text-dim;
+                font-size: 18px;
+                font-weight: 600;
+            }
+            Rectangle {
+                y: 30px;
+                height: 56px;
+                border-radius: 10px * Theme.roundness;
+                background: Theme.surface;
+                border-width: parent.active ? 2px : 0px;
+                border-color: Theme.accent;
+                Text {
+                    x: 16px;
+                    width: parent.width - 32px;
+                    text: f.value == "" ? f.empty : (fi == root.l-field ? f.value + "▏" : f.value);
+                    color: f.value == "" ? Theme.text-dim : Theme.text;
+                    font-size: 22px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+        }
+        Text {
+            x: Theme.margin;
+            y: 390px;
+            width: 520px;
+            text: root.l-status;
+            color: root.l-busy ? Theme.accent : Theme.text-dim;
+            font-size: 18px;
+            wrap: word-wrap;
+        }
+        Text {
+            x: Theme.margin;
+            y: parent.height - 70px;
+            width: 520px;
+            text: @tr("B: back   ·   Shift: capitals   ·   Next / Sign in: bottom right");
+            color: Theme.text-dim;
+            font-size: 16px;
+        }
+        Keyboard {
+            x: parent.width - 6 * 62px - Theme.margin;
+            y: 110px;
+            keys: root.l-keys;
+            key: root.l-key;
+            grid: 42;
+        }
+    }
+
     if root.toast != "": Rectangle {
         x: (parent.width - self.width) / 2;
         y: parent.height - 90px;
         width: toast-layout.preferred-width;
         height: 48px;
-        border-radius: 24px;
+        border-radius: 24px * Theme.roundness;
         background: Theme.surface;
         toast-layout := HorizontalLayout {
             padding-left: 24px;
@@ -800,6 +1313,7 @@ export component AppWindow inherits Window {
 
     // ---------- screensaver (topmost) ----------
     // Fades to black over 3 s; then backdrops crossfade every 20 s with a big clock + temperature.
+    // After 30 min idle (saver-dark) the slideshow and clock fade out: plain black.
     // Any button wakes it (handled in Rust; the press is not passed on).
     Rectangle {
         background: black;
@@ -854,6 +1368,42 @@ export component AppWindow inherits Window {
                 color: Theme.text-dim;
                 font-size: 24px;
             }
+        }
+
+        // Covers slides + clock when dark (one opacity animation, drawn last).
+        Rectangle {
+            background: black;
+            opacity: root.saver-dark ? 1 : 0;
+            animate opacity { duration: 3000ms; easing: ease-in-out; }
+        }
+    }
+
+    // ---------- splash (rust-hub --splash; drawn into the framebuffer, nothing else visible) ----------
+    if root.splash-title != "": Rectangle {
+        background: @radial-gradient(circle, #1B2333 0%, Theme.bg 70%);
+        VerticalLayout {
+            alignment: center;
+            spacing: 18px;
+            Text {
+                text: root.splash-title;
+                color: Theme.text;
+                font-size: 44px;
+                font-weight: 700;
+                horizontal-alignment: center;
+            }
+            Text {
+                text: root.splash-text;
+                color: Theme.text-dim;
+                font-size: 24px;
+                horizontal-alignment: center;
+            }
+        }
+        Text {
+            x: (parent.width - self.width) / 2;
+            y: parent.height - 80px;
+            text: root.splash-hint;
+            color: #6E7380;
+            font-size: 18px;
         }
     }
 }

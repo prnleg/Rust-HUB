@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+"""Rust-HUB player: plays what Rust-HUB wrote to /tmp/hub-play.json with mpv, full screen.
+Started by hub-player.service (owns the screen like Games/AirPlay; on exit -> hub-go-home).
+
+/tmp/hub-play.json: {"url": "...", "title": "...", "subs": [{"lang": "pob", "url": "..."}]}
+"""
+import json
+import os
+import sys
+import urllib.request
+import uuid
+
+REQ = "/tmp/hub-play.json"
+
+
+def server_key():
+    """Shared secret for hub-server (x-hub-key): server.key_file in /etc/rust-hub/hub.toml."""
+    path = "/etc/rust-hub/server-key"
+    try:
+        import tomllib
+        with open(os.environ.get("RUST_HUB_CONFIG", "/etc/rust-hub/hub.toml"), "rb") as f:
+            path = tomllib.load(f).get("server", {}).get("key_file", path)
+    except (OSError, ValueError):
+        pass
+    try:
+        return open(path).read().strip()
+    except OSError:
+        return ""
+
+
+KEY = server_key()
+CONF = "/opt/rust-hub/share/player"   # hub.lua + input.conf
+
+try:
+    req = json.load(open(REQ))
+except (OSError, ValueError) as e:
+    print(f"hub-player: no play request ({e})", file=sys.stderr)
+    sys.exit(1)
+
+def web_url(u):
+    """Only plain http(s) links reach mpv (no file://, lavfi://, edl://, options, ...)."""
+    return isinstance(u, str) and u.startswith(("http://", "https://")) and not any(c in u for c in "\n\r\t ")
+
+
+url = req.get("url")
+if not web_url(url):
+    print(f"hub-player: refusing non-http(s) url {url!r:.80}", file=sys.stderr)
+    with open("/tmp/hub-play-error", "w") as f:
+        f.write("This source can't be played (not a web link).")
+    sys.exit(1)
+if req.get("transcode"):
+    # hub-server transcoder: learn the length once (for the seek bar), give the stream a session id
+    # (a seek reopens it with &t=..., and the server stops the previous ffmpeg of the session).
+    try:
+        probe = url.replace("/api/transcode?", "/api/probe?", 1)
+        r = urllib.request.Request(probe, headers={"x-hub-key": KEY})
+        req["duration"] = json.load(urllib.request.urlopen(r, timeout=25)).get("duration", 0)
+    except Exception as e:  # noqa: BLE001 - the bar just shows no length
+        print(f"hub-player: probe failed ({e})", file=sys.stderr)
+        req["duration"] = 0
+    req["session"] = uuid.uuid4().hex[:12]
+    url = f"{url}&s={req['session']}&t={float(req.get('start') or 0):.1f}"
+    with open(REQ, "w") as f:
+        json.dump(req, f)
+
+start = float(req.get("start") or 0)
+# Settings → Playback (Rust-HUB writes them into the request).
+prefs = req.get("prefs") or {}
+sub_lang = prefs.get("sub_lang", "pob")
+slang = {"eng": "eng,en", "off": "none"}.get(sub_lang, "pob,pt-BR,por,pt,eng,en")
+sub_size = int(prefs.get("sub_size") or 46)
+
+args = [
+    "mpv",
+    "--fs",
+    "--vo=gpu", "--gpu-context=drm", "--hwdec=v4l2m2m",   # zero-copy H.264 (phase 0, D20)
+    "--ao=alsa",
+    "--input-ipc-server=/tmp/mpv.sock",
+    "--input-gamepad=yes",
+    "--input-default-bindings=no",                        # only our controller map
+    "--input-ar-delay=400", "--input-ar-rate=6",          # calm repeat when holding the D-pad
+    "--load-stats-overlay=no",                            # no stats page (was popping up)
+    f"--input-conf={CONF}/input.conf",
+    f"--script={CONF}/hub.lua",
+    "--force-window=immediate",
+    "--keep-open=no",
+    "--idle=yes",                                         # hub.lua quits (tries backup sources first)
+    "--network-timeout=40",
+    "--cache=yes", "--demuxer-max-bytes=50MiB", "--demuxer-max-back-bytes=20MiB",
+    "--osd-font=Inter", "--osd-font-size=40", "--osd-bar=no",  # hub.lua draws the seek bar
+    f"--sub-font-size={sub_size}", "--sub-border-size=2.5",
+    # Subtitles: Brazilian Portuguese first; not when the audio is already Portuguese.
+    f"--slang={slang}", "--subs-with-matching-audio=no",
+    f"--force-media-title={req.get('title', '')}",
+]
+if sub_lang == "off":
+    args.append("--sid=no")
+if prefs.get("audio_lang") == "por":
+    args.append("--alang=por,pt,pob,pt-BR")
+# YouTube: separate audio stream (H.264 video + AAC audio, resolved by hub-server).
+if web_url(req.get("audio")):
+    args.append(f"--audio-file={req['audio']}")
+# Subtitles from the request are added by hub.lua (with language names).
+if start > 0 and not req.get("transcode"):
+    args.append(f"--start={start:.1f}")   # resume (transcoded streams start at &t= instead)
+if KEY:
+    args.append(f"--script-opts=hub-key={KEY}")   # hub.lua: progress reports to hub-server
+if req.get("transcode") and KEY:
+    # Transcoded streams come from hub-server, which wants the key (only sent to hub-server).
+    args.append(f"--http-header-fields=x-hub-key: {KEY}")
+# "--" ends the options: a link can never be read as an mpv option (e.g. --o=<file> writes files).
+args += ["--", url]
+os.execvp("mpv", args)

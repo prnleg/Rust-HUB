@@ -1,0 +1,10 @@
+[package]
+name = "hub-buttons"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Rust-HUB home button: Xbox / B leaves AirPlay and the player; AirPlay idle return"
+
+[dependencies]
+evdev = "0.13"

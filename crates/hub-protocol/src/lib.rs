@@ -16,6 +16,26 @@ pub struct Home {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct YtPlay {
+    /// Video (or combined) stream URL.
+    pub url: String,
+    /// Separate audio stream (mpv --audio-file), when the video has none.
+    pub audio: Option<String>,
+    pub title: String,
+    /// `url` is a hub-server transcode path (60 fps video -> 1080p30); play like a transcoded movie.
+    #[serde(default)]
+    pub transcode: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Account {
+    pub signed_in: bool,
+    pub email: String,
+    /// Number of add-ons in the account.
+    pub addons: usize,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Tab {
     /// "Home", "Movies", "Series"
     pub name: String,
@@ -87,6 +107,12 @@ pub struct Meta {
     /// Continue here (from the watch history), if started.
     #[serde(default)]
     pub resume: Option<Resume>,
+    /// YouTube id of the first trailer (Cinemeta `trailerStreams` / `trailers`).
+    #[serde(default)]
+    pub trailer: Option<String>,
+    /// In the Stremio account's library ("My list")? None when not signed in.
+    #[serde(default)]
+    pub in_library: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

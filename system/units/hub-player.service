@@ -1,0 +1,35 @@
+[Unit]
+Description=Rust-HUB player (mpv)
+After=network-online.target sound.target rust-hub.service
+Wants=network-online.target
+# One screen owner at a time.
+Conflicts=getty@tty1.service rust-hub.service moonlight.service uxplay.service
+
+[Service]
+User=@USER@
+Group=@USER@
+SupplementaryGroups=input video render audio tty
+PAMName=login
+TTYPath=/dev/tty1
+StandardInput=tty
+StandardOutput=journal
+StandardError=journal
+ExecStart=/opt/rust-hub/bin/hub-player
+ExecStopPost=+/opt/rust-hub/bin/hub-go-home
+TimeoutStopSec=5
+KillSignal=SIGTERM
+# Sandbox: mpv parses video, audio and subtitles from the internet. Even a bug in it can't gain
+# privileges (no sudo, no setuid), change the system or load kernel modules.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictSUIDSGID=yes
+ProtectSystem=full
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK

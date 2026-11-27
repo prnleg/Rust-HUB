@@ -1,0 +1,6 @@
+[Unit]
+Description=Rust-HUB phone remote: back to the menu (starts rust-hub, which stops Games / AirPlay)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl start --no-block rust-hub.service

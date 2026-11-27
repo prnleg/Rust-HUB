@@ -1,4 +1,4 @@
-//! Status bar checks on a background thread: PC (Sunshine), home server (Stremio), Pi power.
+//! Status bar checks on a background thread: PC (Sunshine), hub-server, power.
 //! Cheap: two TCP connects with a 1 s timeout + one vcgencmd call, every 20 s.
 
 use std::net::{SocketAddr, TcpStream};
@@ -12,13 +12,27 @@ pub struct Status {
     pub low_power: bool,
 }
 
-const PC: &str = "192.168.15.8:47989"; // Sunshine HTTP
-const SERVER: &str = "192.168.15.3:11470"; // stremio-server (hub-server later)
 const EVERY: Duration = Duration::from_secs(20);
 
 fn reachable(addr: &str) -> bool {
-    addr.parse::<SocketAddr>()
-        .is_ok_and(|a| TcpStream::connect_timeout(&a, Duration::from_secs(1)).is_ok())
+    use std::net::ToSocketAddrs;
+    addr.to_socket_addrs()
+        .ok()
+        .and_then(|mut a| a.next())
+        .is_some_and(|a: SocketAddr| TcpStream::connect_timeout(&a, Duration::from_secs(1)).is_ok())
+}
+
+/// Sunshine on the gaming PC (games.pc_host), if one is configured.
+fn pc_addr() -> Option<String> {
+    let h = &crate::cfg().games.pc_host;
+    (!h.is_empty()).then(|| format!("{h}:47989"))
+}
+
+/// hub-server's host:port (from server.url).
+fn server_addr() -> String {
+    let u = &crate::cfg().server.url;
+    let rest = u.split("://").nth(1).unwrap_or(u);
+    rest.split('/').next().unwrap_or(rest).to_string()
 }
 
 fn low_power() -> bool {
@@ -37,8 +51,8 @@ fn low_power() -> bool {
 
 pub fn check() -> Status {
     Status {
-        pc: reachable(PC),
-        server: reachable(SERVER),
+        pc: pc_addr().is_some_and(|a| reachable(&a)),
+        server: reachable(&server_addr()),
         low_power: low_power(),
     }
 }

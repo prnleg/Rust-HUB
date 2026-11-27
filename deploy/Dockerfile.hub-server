@@ -7,9 +7,21 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cargo build --release --locked -p hub-server && cp target/release/hub-server /hub-server
 
 FROM debian:bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates ffmpeg \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates ffmpeg curl unzip \
  && rm -rf /var/lib/apt/lists/*
+# YouTube: yt-dlp (standalone build; hub-server runs `yt-dlp -U` daily) + Deno, the JavaScript
+# runtime yt-dlp needs for YouTube.
+# Runs as an unprivileged user; yt-dlp lives in a folder that user owns so `yt-dlp -U` works.
+RUN useradd --system --uid 10001 --home-dir /tmp --shell /usr/sbin/nologin hub \
+ && mkdir -p /opt/yt && curl -fsSL -o /opt/yt/yt-dlp \
+      https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux \
+ && chmod +x /opt/yt/yt-dlp && chown -R hub:hub /opt/yt \
+ && curl -fsSL -o /tmp/deno.zip \
+      https://github.com/denoland/deno/releases/latest/download/deno-x86_64-unknown-linux-gnu.zip \
+ && unzip -q /tmp/deno.zip -d /usr/local/bin && rm /tmp/deno.zip
 COPY --from=build /hub-server /usr/local/bin/hub-server
-ENV HUB_CACHE=/cache HUB_PORT=7070
+ENV HUB_CACHE=/cache HUB_PORT=7070 PATH=/opt/yt:$PATH HOME=/tmp DENO_DIR=/tmp/deno XDG_CACHE_HOME=/tmp/.cache
 EXPOSE 7070
-CMD ["hub-server"]
+USER hub
+# Files it writes (history, Stremio key, images) are private to it.
+CMD ["sh", "-c", "umask 077 && exec hub-server"]

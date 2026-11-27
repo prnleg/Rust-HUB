@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="theme-color" content="#0E0F12">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>{{NAME}}</title>
+<style>
+  :root { --bg:#0E0F12; --surface:#1A1C21; --surface2:#24272E; --text:#F2F3F5; --dim:#A3A7B0; --accent:#4C8DFF; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body { margin:0; background:var(--bg); color:var(--text);
+    font:16px/1.4 -apple-system, "Inter", system-ui, sans-serif; }
+  main { max-width:420px; margin:0 auto; padding:max(18px, env(safe-area-inset-top)) 18px 32px; }
+  header { display:flex; justify-content:space-between; align-items:baseline; margin-bottom:18px; }
+  h1 { font-size:22px; margin:0; }
+  #state { color:var(--dim); font-size:14px; }
+  button { font:inherit; color:var(--text); background:var(--surface); border:0; border-radius:14px;
+    touch-action:manipulation; user-select:none; -webkit-user-select:none; }
+  button:active { background:var(--surface2); transform:scale(.97); }
+  .pad { position:relative; width:280px; height:280px; margin:8px auto 22px; border-radius:50%;
+    background:var(--surface); }
+  .pad button { position:absolute; width:84px; height:84px; background:transparent; font-size:26px; color:var(--dim); }
+  .pad button:active { background:var(--surface2); }
+  .up { top:6px; left:98px; } .down { bottom:6px; left:98px; }
+  .left { left:6px; top:98px; } .right { right:6px; top:98px; }
+  .pad .ok { top:80px; left:80px; width:120px; height:120px; border-radius:50%;
+    background:var(--surface2); color:var(--text); font-size:20px; font-weight:600; }
+  .row { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; margin-bottom:10px; }
+  .row button { height:56px; font-size:15px; }
+  .wide { grid-column:span 3; }
+  form { display:flex; gap:8px; margin-top:16px; }
+  input { flex:1; min-width:0; font:inherit; color:var(--text); background:var(--surface); border:0;
+    border-radius:12px; padding:14px; outline:none; }
+  input:focus { box-shadow:0 0 0 2px var(--accent); }
+  form button { padding:0 18px; background:var(--accent); font-weight:600; }
+  .label { color:var(--dim); font-size:13px; margin:22px 0 -8px; }
+  #toast { position:fixed; left:50%; bottom:24px; transform:translateX(-50%); background:var(--surface2);
+    padding:10px 16px; border-radius:12px; font-size:14px; opacity:0; transition:opacity .2s; pointer-events:none; }
+  #toast.on { opacity:1; }
+</style>
+</head>
+<body>
+<main>
+  <header><h1>{{NAME}}</h1><span id="state">…</span></header>
+
+  <div class="pad">
+    <button class="up" data-k="up" aria-label="Up">▲</button>
+    <button class="left" data-k="left" aria-label="Left">◀</button>
+    <button class="ok" data-k="select">OK</button>
+    <button class="right" data-k="right" aria-label="Right">▶</button>
+    <button class="down" data-k="down" aria-label="Down">▼</button>
+  </div>
+
+  <div class="row">
+    <button data-k="back">Back</button>
+    <button data-k="home">Home</button>
+    <button data-k="playpause">Play / Pause</button>
+  </div>
+  <div class="row">
+    <button data-k="prev-tab">◀◀ / Tab</button>
+    <button data-k="option">Y</button>
+    <button data-k="next-tab">Tab / ▶▶</button>
+  </div>
+  <div class="row">
+    <button class="wide" data-k="subs">Subtitles (in the player)</button>
+  </div>
+
+  <div class="label">Search on the TV</div>
+  <form id="search"><input name="q" placeholder="Movie, series or video" autocomplete="off" enterkeyhint="search"><button>Search</button></form>
+
+  <div class="label">Play a YouTube link on the TV</div>
+  <form id="play"><input name="u" placeholder="Paste a YouTube link" autocomplete="off" inputmode="url"><button>Play</button></form>
+</main>
+<div id="toast"></div>
+<script>
+  const toast = (t) => { const e = document.getElementById('toast'); e.textContent = t; e.classList.add('on');
+    clearTimeout(e._t); e._t = setTimeout(() => e.classList.remove('on'), 1800); };
+  const post = (path, body) => fetch(path, { method: 'POST', body: body || '', headers: { 'x-hub': '1' } })
+    .then(r => { if (!r.ok) return r.text().then(t => { throw new Error(t || r.status); }); })
+    .catch(e => toast(e.message || 'TV not reachable'));
+  // Buttons repeat while held (D-pad), like the controller.
+  document.querySelectorAll('[data-k]').forEach(b => {
+    let t;
+    const send = () => { post('/key/' + b.dataset.k); if (navigator.vibrate) navigator.vibrate(8); };
+    const stop = () => { clearTimeout(t); clearInterval(t); };
+    b.addEventListener('pointerdown', e => { e.preventDefault(); send();
+      if (['up','down','left','right'].includes(b.dataset.k))
+        t = setTimeout(() => { t = setInterval(send, 160); }, 450); });
+    ['pointerup','pointerleave','pointercancel'].forEach(ev => b.addEventListener(ev, stop));
+  });
+  document.getElementById('search').addEventListener('submit', e => { e.preventDefault();
+    const q = e.target.q.value.trim(); if (!q) return; post('/text', q).then(() => toast('Searching on the TV'));
+    e.target.q.blur(); });
+  document.getElementById('play').addEventListener('submit', e => { e.preventDefault();
+    const u = e.target.u.value.trim(); if (!u) return; post('/play', u).then(() => toast('Opening on the TV'));
+    e.target.u.value = ''; e.target.u.blur(); });
+  const names = { home: 'Menu', player: 'Playing', other: 'Games / AirPlay' };
+  const poll = () => fetch('/state').then(r => r.json())
+    .then(s => { document.getElementById('state').textContent = names[s.screen] || ''; })
+    .catch(() => { document.getElementById('state').textContent = 'offline'; });
+  poll(); setInterval(poll, 3000);
+</script>
+</body>
+</html>

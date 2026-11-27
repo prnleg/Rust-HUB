@@ -1,0 +1,62 @@
+#!/bin/sh
+# Run one Moonlight session (started by moonlight.service).
+# PC: games.pc_host in /etc/rust-hub/hub.toml. App: chosen on the Games tab (/tmp/hub-moonlight-app).
+# Quality: Settings → Games → Stream quality (~/.config/rust-hub/moonlight.env).
+# PC off: Wake-on-LAN (games.pc_mac, or the MAC Rust-HUB learned while the PC was on), up to 90 s.
+BIN=/opt/rust-hub/bin
+cfg() { "$BIN/rust-hub" --config "$1" 2>/dev/null; }
+PC_HOST=$(cfg games.pc_host)
+APP="Steam Big Picture" RESOLUTION=-1080 FPS=30 BITRATE=15000
+[ -r "$HOME/.config/rust-hub/moonlight.env" ] && . "$HOME/.config/rust-hub/moonlight.env"
+
+if [ -s /tmp/hub-moonlight-app ]; then
+  APP=$(cat /tmp/hub-moonlight-app)
+  rm -f /tmp/hub-moonlight-app
+fi
+if [ -z "$PC_HOST" ]; then
+  echo "hub-moonlight: no games.pc_host in hub.toml"
+  exit 1
+fi
+MAC=$(cfg games.pc_mac)
+[ -n "$MAC" ] || MAC=$(cat "$HOME/.config/rust-hub/pc-mac" 2>/dev/null)
+HINT="Quit the stream: Start + Back + LB + RB"
+
+online() { "$BIN/hub-pc-status" "$PC_HOST" >/dev/null; }
+
+wake() {  # magic packet: 6 x FF + 16 x MAC, UDP broadcast port 9
+  python3 -c '
+import socket, sys
+mac = bytes.fromhex(sys.argv[1].replace(":", ""))
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+s.sendto(b"\xff" * 6 + mac * 16, ("255.255.255.255", 9))
+' "$1"
+}
+
+if online; then
+  "$BIN/hub-splash" "Connecting to Gaming PC…" "$APP · ${FPS} fps" "$HINT" || true
+elif [ -n "$MAC" ]; then
+  echo "hub-moonlight: waking $PC_HOST ($MAC)"
+  "$BIN/hub-splash" "Waking the Gaming PC…" "This can take up to a minute" "$APP" || true
+  wake "$MAC"
+  i=0
+  while ! online; do
+    i=$((i + 1))
+    [ $((i % 5)) -eq 0 ] && wake "$MAC"   # again every ~15 s
+    if [ "$i" -ge 30 ]; then
+      "$BIN/hub-splash" "The Gaming PC didn't wake up" \
+        "Check Wake-on-LAN on the PC, or turn it on by hand" "Going back to the menu…" && sleep 5
+      exit 1
+    fi
+    sleep 3
+  done
+  "$BIN/hub-splash" "Connecting to Gaming PC…" "$APP · ${FPS} fps" "$HINT" || true
+  sleep 8   # Sunshine answers before Windows has finished logging in
+else
+  echo "hub-moonlight: Sunshine on $PC_HOST not reachable; aborting"
+  "$BIN/hub-splash" "The Gaming PC is off or asleep" \
+    "Turn it on, then open Games again" "Going back to the menu…" && sleep 4
+  exit 1
+fi
+
+exec moonlight stream "$RESOLUTION" -fps "$FPS" -bitrate "$BITRATE" -app "$APP" "$PC_HOST"

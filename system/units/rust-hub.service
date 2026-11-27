@@ -6,8 +6,8 @@ Wants=network-online.target
 Conflicts=getty@tty1.service moonlight.service uxplay.service hub-player.service
 
 [Service]
-User=raspi
-Group=raspi
+User=@USER@
+Group=@USER@
 SupplementaryGroups=input video render audio tty
 PAMName=login
 TTYPath=/dev/tty1
@@ -18,9 +18,9 @@ StandardError=journal
 Environment=SLINT_SCALE_FACTOR=1.5
 Environment=SLINT_BACKEND=linuxkms
 Environment=RUST_HUB_FPS=1
-ExecStart=/home/raspi/rust-hub/rust-hub
+ExecStart=/opt/rust-hub/bin/rust-hub
 # A crash returns to the home app (Rust-HUB itself, rate-limited by systemd); skipped when another app is starting.
-ExecStopPost=+/usr/local/bin/hub-go-home
+ExecStopPost=+/opt/rust-hub/bin/hub-go-home
 Restart=no
 TimeoutStopSec=5
 

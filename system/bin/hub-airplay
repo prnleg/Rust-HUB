@@ -1,0 +1,13 @@
+#!/bin/sh
+# AirPlay receiver (UxPlay) with the name / audio / video options from /etc/rust-hub/hub.toml.
+# -p: fixed ports (firewall). -nh: no "@hostname" in the name. -nohold: a new phone can take over.
+# -reset 10: drop a silent client.
+cfg() { /opt/rust-hub/bin/rust-hub --config "$1" 2>/dev/null; }
+NAME=$(cfg ui.device_name)
+SINK=$(cfg airplay.audio_sink)
+EXTRA=$(cfg airplay.extra_args)
+# shellcheck disable=SC2086  # EXTRA is a list of options
+if [ -n "$SINK" ]; then
+  exec /usr/bin/uxplay -n "${NAME:-Rust-HUB}" -nh -p -nohold -reset 10 $EXTRA -as "$SINK"
+fi
+exec /usr/bin/uxplay -n "${NAME:-Rust-HUB}" -nh -p -nohold -reset 10 $EXTRA

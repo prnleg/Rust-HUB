@@ -1,0 +1,45 @@
+#!/usr/sbin/nft -f
+# Rust-HUB firewall: only the home network (@LAN@, filled in by install.sh) may connect in;
+# nothing from the internet (IPv6 included). Outgoing traffic is not restricted.
+# List with: sudo nft list table inet hub
+
+table inet hub
+delete table inet hub
+
+table inet hub {
+    set lan4 {
+        type ipv4_addr; flags interval
+        elements = { @LAN@ }
+    }
+
+    chain input {
+        type filter hook input priority 0; policy drop;
+
+        iif lo accept
+        ct state established,related accept
+        ct state invalid drop
+
+        # ping + IPv6 neighbour discovery (IPv6 doesn't work without it)
+        ip protocol icmp accept
+        ip6 nexthdr ipv6-icmp accept
+
+        # DHCP replies (v4 / v6)
+        udp dport 68 accept
+        ip6 saddr fe80::/10 udp dport 546 accept
+
+        # mDNS: AirPlay discovery (the device name in the iPhone's list)
+        udp dport 5353 accept
+
+        # From the home network only: SSH, phone remote, AirPlay (UxPlay -p: fixed ports)
+        ip saddr @lan4 tcp dport { 22, 8080, 7000, 7001, 7100 } accept
+        ip saddr @lan4 udp dport { 6000, 6001, 7011 } accept
+        ip6 saddr fe80::/10 tcp dport { 22, 8080 } accept
+
+        # Moonlight: the gaming PC's stream (the TV box starts these flows; belt and braces)
+        ip saddr @lan4 udp dport 47998-48010 accept
+    }
+
+    chain forward {
+        type filter hook forward priority 0; policy drop;
+    }
+}

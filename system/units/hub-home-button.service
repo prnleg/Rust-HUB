@@ -1,0 +1,11 @@
+[Unit]
+Description=Rust-HUB home button (Xbox/B leaves AirPlay and the player)
+
+[Service]
+ExecStart=/opt/rust-hub/bin/hub-home-button
+Restart=always
+RestartSec=3
+Nice=5
+
+[Install]
+WantedBy=multi-user.target

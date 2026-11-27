@@ -1,0 +1,16 @@
+#!/bin/sh
+# Start the home screen (rust-hub.service).
+#   hub-go-home          after an app exits (ExecStopPost of rust-hub/moonlight/uxplay/hub-player):
+#                        only if no other screen app is running or being started
+#   hub-go-home --force  leave the current app now (Xbox/B home button, AirPlay idle)
+HOME_UNIT=rust-hub.service
+if [ "$1" != "--force" ]; then
+  # Another screen app is being started (e.g. Games chosen in the menu): don't fight it.
+  if systemctl list-jobs --no-legend 2>/dev/null | grep -qE '(rust-hub|moonlight|uxplay|hub-player)\.service +start'; then
+    exit 0
+  fi
+  for u in rust-hub.service moonlight.service uxplay.service hub-player.service; do
+    systemctl is-active --quiet "$u" && exit 0
+  done
+fi
+exec systemctl start --no-block "$HOME_UNIT"

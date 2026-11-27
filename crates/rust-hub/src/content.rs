@@ -6,11 +6,25 @@ use std::sync::{Arc, Mutex, mpsc};
 use slint::{Rgb8Pixel, SharedPixelBuffer};
 
 pub fn server_url() -> String {
-    std::env::var("HUB_SERVER").unwrap_or_else(|_| "http://192.168.15.3:7070".into())
+    std::env::var("HUB_SERVER").unwrap_or_else(|_| crate::cfg().server.url.clone())
+}
+
+/// Shared secret for hub-server (`x-hub-key`): HUB_SERVER_KEY, else server.key_file.
+pub fn server_key() -> &'static str {
+    static KEY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    KEY.get_or_init(|| {
+        std::env::var("HUB_SERVER_KEY")
+            .ok()
+            .map(|k| k.trim().to_string())
+            .unwrap_or_else(|| crate::cfg().server_key())
+    })
 }
 
 fn get(url: &str) -> Result<Vec<u8>, String> {
-    let mut resp = ureq::get(url).call().map_err(|e| format!("{url}: {e}"))?;
+    let mut resp = ureq::get(url)
+        .header("x-hub-key", server_key())
+        .call()
+        .map_err(|e| format!("{url}: {e}"))?;
     resp.body_mut()
         .with_config()
         .limit(20 * 1024 * 1024)
@@ -33,6 +47,144 @@ pub fn fetch_streams(base: &str, kind: &str, id: &str) -> Result<hub_protocol::S
     serde_json::from_slice(&bytes).map_err(|e| format!("streams json: {e}"))
 }
 
+pub fn fetch_search(base: &str, q: &str) -> Result<hub_protocol::Tab, String> {
+    let enc: String = q
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect();
+    let bytes = get(&format!("{base}/api/search?q={enc}"))?;
+    serde_json::from_slice(&bytes).map_err(|e| format!("search json: {e}"))
+}
+
+/// POST JSON; a non-2xx answer becomes Err(<body text>) (hub-server puts the reason there).
+fn post(url: &str, body: &str) -> Result<Vec<u8>, String> {
+    let mut resp = ureq::post(url)
+        .header("x-hub-key", server_key())
+        .config()
+        .http_status_as_error(false)
+        .timeout_global(Some(std::time::Duration::from_secs(30)))
+        .build()
+        .header("content-type", "application/json")
+        .send(body)
+        .map_err(|e| format!("hub-server: {e}"))?;
+    let ok = resp.status().is_success();
+    let bytes = resp.body_mut().read_to_vec().map_err(|e| e.to_string())?;
+    if ok {
+        Ok(bytes)
+    } else {
+        Err(String::from_utf8_lossy(&bytes).trim().to_string())
+    }
+}
+
+pub fn fetch_youtube(base: &str, id: &str) -> Result<hub_protocol::YtPlay, String> {
+    let mut resp = ureq::get(&format!("{base}/api/youtube/play/{id}"))
+        .header("x-hub-key", server_key())
+        .config()
+        .http_status_as_error(false)
+        .build()
+        .call()
+        .map_err(|e| format!("hub-server: {e}"))?;
+    let ok = resp.status().is_success();
+    let bytes = resp.body_mut().read_to_vec().map_err(|e| e.to_string())?;
+    if !ok {
+        return Err(String::from_utf8_lossy(&bytes).trim().to_string());
+    }
+    serde_json::from_slice(&bytes).map_err(|e| format!("youtube json: {e}"))
+}
+
+/// Album art for Now Playing: (cover path, blurred backdrop path).
+pub fn fetch_cover(base: &str, artist: &str, album: &str, title: &str) -> Option<(String, String)> {
+    let enc = |s: &str| -> String {
+        s.bytes()
+            .map(|b| {
+                if b.is_ascii_alphanumeric() {
+                    (b as char).to_string()
+                } else {
+                    format!("%{b:02X}")
+                }
+            })
+            .collect()
+    };
+    let bytes = get(&format!(
+        "{base}/api/cover?artist={}&album={}&title={}",
+        enc(artist),
+        enc(album),
+        enc(title)
+    ))
+    .ok()?;
+    let v: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    Some((
+        v.get("cover")?.as_str()?.to_string(),
+        v.get("backdrop")?.as_str()?.to_string(),
+    ))
+}
+
+pub fn post_json(base: &str, path: &str, body: &str) -> Result<(), String> {
+    post(&format!("{base}{path}"), body).map(|_| ())
+}
+
+/// Steam box art for a Sunshine app name (poster path), if hub-server finds that exact game.
+pub fn fetch_game_art(base: &str, name: &str) -> Option<String> {
+    let enc: String = name
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect();
+    let bytes = get(&format!("{base}/api/gameart?name={enc}")).ok()?;
+    let v: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    Some(v.get("poster")?.as_str()?.to_string())
+}
+
+/// POST without a body (hub-server actions: refresh, clear history).
+pub fn post_empty(base: &str, path: &str) -> Result<(), String> {
+    post(&format!("{base}{path}"), "{}").map(|_| ())
+}
+
+/// Download 20 MB from hub-server: Mbit/s.
+pub fn speed_test(base: &str) -> Result<f64, String> {
+    let t = std::time::Instant::now();
+    let mut resp = ureq::get(&format!("{base}/api/speedtest?mb=20"))
+        .header("x-hub-key", server_key())
+        .call()
+        .map_err(|e| e.to_string())?;
+    let n = resp
+        .body_mut()
+        .with_config()
+        .limit(60 * 1024 * 1024)
+        .read_to_vec()
+        .map_err(|e| e.to_string())?
+        .len();
+    Ok(n as f64 * 8.0 / 1e6 / t.elapsed().as_secs_f64())
+}
+
+pub fn fetch_account(base: &str) -> Result<hub_protocol::Account, String> {
+    let bytes = get(&format!("{base}/api/account"))?;
+    serde_json::from_slice(&bytes).map_err(|e| format!("account json: {e}"))
+}
+
+/// Stremio sign-in through hub-server (it keeps only the auth key).
+pub fn login(base: &str, email: &str, password: &str) -> Result<hub_protocol::Account, String> {
+    let body = serde_json::json!({"email": email, "password": password}).to_string();
+    let bytes = post(&format!("{base}/api/account/login"), &body)?;
+    serde_json::from_slice(&bytes).map_err(|e| format!("account json: {e}"))
+}
+
+pub fn logout(base: &str) -> Result<hub_protocol::Account, String> {
+    let bytes = post(&format!("{base}/api/account/logout"), "{}")?;
+    serde_json::from_slice(&bytes).map_err(|e| format!("account json: {e}"))
+}
+
 pub fn fetch_weather(base: &str) -> Result<hub_protocol::Weather, String> {
     let bytes = get(&format!("{base}/api/weather"))?;
     serde_json::from_slice(&bytes).map_err(|e| format!("weather json: {e}"))
@@ -47,14 +199,15 @@ pub struct Decoded {
 }
 
 pub fn load(base: &str, path: &str) -> Result<Decoded, String> {
-    let bytes = get(&format!("{base}{path}"))?;
+    // The skin's background colour: hub-server bakes fades / rounded corners in it.
+    let bytes = get(&format!("{base}{path}?bg={}", crate::skin::bg_hex()))?;
     let img = image::load_from_memory_with_format(&bytes, image::ImageFormat::Jpeg)
         .map_err(|e| format!("{path}: {e}"))?
         .to_rgb8();
     let (w, h) = img.dimensions();
     let raw = img.as_raw();
     let (mut sum, mut n) = ([0u64; 3], 0u64);
-    for px in raw.chunks_exact(3).step_by(16) {
+    for px in raw.as_chunks::<3>().0.iter().step_by(16) {
         for c in 0..3 {
             sum[c] += px[c] as u64;
         }

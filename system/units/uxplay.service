@@ -1,0 +1,38 @@
+[Unit]
+Description=Rust-HUB AirPlay receiver (UxPlay)
+After=network-online.target sound.target avahi-daemon.service getty@tty1.service rust-hub.service moonlight.service
+Wants=network-online.target avahi-daemon.service
+# One screen owner at a time: starting this stops Rust-HUB / Moonlight / the player.
+Conflicts=getty@tty1.service rust-hub.service moonlight.service hub-player.service
+
+[Service]
+User=@USER@
+Group=@USER@
+SupplementaryGroups=input video render audio
+PAMName=login
+TTYPath=/dev/tty1
+StandardInput=tty
+StandardOutput=journal
+StandardError=journal
+ExecStartPre=-/opt/rust-hub/bin/hub-airplay-screen
+# Name, audio sink and hardware options: [airplay] / ui.device_name in /etc/rust-hub/hub.toml
+ExecStart=/opt/rust-hub/bin/hub-airplay
+ExecStopPost=+/opt/rust-hub/bin/hub-go-home
+Restart=no
+TimeoutStopSec=10
+KillSignal=SIGINT
+# Sandbox: this app parses data from other devices (C code). Even a bug in it can't gain
+# privileges (no sudo / setuid), change system files or load kernel modules.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictSUIDSGID=yes
+ProtectSystem=full
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK

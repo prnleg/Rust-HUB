@@ -22,6 +22,7 @@ fn button_action(b: Button) -> Option<Action> {
         Button::LeftTrigger => Action::PrevTab,  // LB
         Button::RightTrigger => Action::NextTab, // RB
         Button::Mode => Action::Home,            // Xbox button
+        Button::North => Action::Option,         // Y
         _ => return None,
     })
 }

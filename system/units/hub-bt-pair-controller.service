@@ -1,0 +1,8 @@
+[Unit]
+Description=Rust-HUB: pair a new game controller (60 s)
+After=bluetooth.service
+
+[Service]
+Type=simple
+ExecStart=/opt/rust-hub/bin/hub-bt-controller-pair
+TimeoutStopSec=5
