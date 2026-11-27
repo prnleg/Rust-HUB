@@ -47,9 +47,9 @@ pub fn fetch_streams(base: &str, kind: &str, id: &str) -> Result<hub_protocol::S
     serde_json::from_slice(&bytes).map_err(|e| format!("streams json: {e}"))
 }
 
-pub fn fetch_search(base: &str, q: &str) -> Result<hub_protocol::Tab, String> {
-    let enc: String = q
-        .bytes()
+/// Percent-encode for a query value.
+fn enc(q: &str) -> String {
+    q.bytes()
         .map(|b| {
             if b.is_ascii_alphanumeric() {
                 (b as char).to_string()
@@ -57,7 +57,37 @@ pub fn fetch_search(base: &str, q: &str) -> Result<hub_protocol::Tab, String> {
                 format!("%{b:02X}")
             }
         })
-        .collect();
+        .collect()
+}
+
+/// Stream picker: "Audio: Portuguese 5.1 · English stereo  ·  Subtitles: Portuguese".
+pub fn fetch_tracks(base: &str, url: &str) -> Result<String, String> {
+    let bytes = get(&format!("{base}/api/tracks?src={}", enc(url)))?;
+    let v: serde_json::Value =
+        serde_json::from_slice(&bytes).map_err(|e| format!("tracks json: {e}"))?;
+    let list = |k: &str| -> Vec<String> {
+        v[k].as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|x| x.as_str().map(str::to_string))
+            .collect()
+    };
+    let (audio, subs) = (list("audio"), list("subs"));
+    if audio.is_empty() {
+        return Err("no audio tracks found".into());
+    }
+    let mut s = format!("Audio: {}", audio.join(" · "));
+    if !subs.is_empty() {
+        s.push_str(&format!(
+            "   ·   Subtitles in the file: {}",
+            subs.join(", ")
+        ));
+    }
+    Ok(s)
+}
+
+pub fn fetch_search(base: &str, q: &str) -> Result<hub_protocol::Tab, String> {
+    let enc = enc(q);
     let bytes = get(&format!("{base}/api/search?q={enc}"))?;
     serde_json::from_slice(&bytes).map_err(|e| format!("search json: {e}"))
 }

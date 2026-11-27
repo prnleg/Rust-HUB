@@ -17,6 +17,7 @@ mod images;
 mod netguard;
 mod settings;
 mod title;
+mod tracks;
 mod transcode;
 mod weather;
 mod youtube;
@@ -125,6 +126,7 @@ async fn main() {
         .route("/api/streams/{kind}/{id}", get(api::streams_handler))
         .route("/api/search", get(api::search_handler))
         .route("/api/youtube/play/{id}", get(api::youtube_play))
+        .route("/api/youtube/info/{id}", get(api::youtube_info))
         .route("/api/cover", get(api::cover_handler))
         .route("/api/refresh", axum::routing::post(api::refresh_handler))
         .route(
@@ -150,6 +152,7 @@ async fn main() {
         .route("/api/transcode", get(transcode::transcode))
         .route("/api/progress", axum::routing::post(api::progress_handler))
         .route("/api/probe", get(transcode::probe))
+        .route("/api/tracks", get(tracks::tracks))
         .route("/img/{kind}/{key}", get(api::image))
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),

@@ -279,6 +279,9 @@ impl App {
         ui.set_d_col1(d.cols[1] as i32);
         ui.set_d_col2(d.cols[2] as i32);
         ui.set_p_index(d.pick as i32);
+        if d.picker {
+            self.tracks_focus(ui);
+        }
         // Text: the focused episode's overview on the episodes row, else the synopsis.
         if d.row == 2
             && let Some(e) = d.episodes().get(d.cols[2])
@@ -776,5 +779,75 @@ impl App {
             }
             Err(e) => self.show_toast(ui, format!("My list: {e}")),
         }
+    }
+}
+
+/// Stream picker: audio / subtitle tracks of the focused stream (hub-server `/api/tracks`).
+impl App {
+    fn focused_stream_url(&self) -> Option<String> {
+        let d = self.details.as_ref().filter(|d| d.picker)?;
+        let (_, st) = d.streams.as_ref()?;
+        st.options.get(d.pick).map(|o| o.url.clone())
+    }
+
+    /// Focus moved in the picker: show what's known, probe after ~1 s on the same stream.
+    pub(crate) fn tracks_focus(&self, ui: &AppWindow) {
+        let Some(url) = self.focused_stream_url() else {
+            ui.set_p_tracks(SharedString::new());
+            return;
+        };
+        if let Some(t) = self.tracks.get(&url) {
+            ui.set_p_tracks(
+                if t.is_empty() {
+                    "Checking audio tracks…"
+                } else {
+                    t
+                }
+                .into(),
+            );
+            return;
+        }
+        ui.set_p_tracks(SharedString::new());
+        let weak = ui.as_weak();
+        self.tracks_timer.start(
+            slint::TimerMode::SingleShot,
+            std::time::Duration::from_millis(900),
+            move || {
+                if let Ok(mut q) = crate::INBOX.lock() {
+                    q.push(Msg::TracksDue(url.clone()));
+                }
+                if let Some(ui) = weak.upgrade() {
+                    ui.invoke_inbox();
+                }
+            },
+        );
+    }
+
+    pub fn on_tracks_due(&mut self, ui: &AppWindow, url: String) {
+        if self.focused_stream_url().as_deref() != Some(&url) || self.tracks.contains_key(&url) {
+            return;
+        }
+        let Some(base) = self.base.clone() else {
+            return;
+        };
+        self.tracks.insert(url.clone(), String::new());
+        ui.set_p_tracks("Checking audio tracks…".into());
+        let weak = ui.as_weak();
+        std::thread::spawn(move || {
+            let r = content::fetch_tracks(&base, &url);
+            if let Ok(mut q) = crate::INBOX.lock() {
+                q.push(Msg::Tracks(url, r));
+            }
+            let _ = weak.upgrade_in_event_loop(|ui| ui.invoke_inbox());
+        });
+    }
+
+    pub fn on_tracks(&mut self, ui: &AppWindow, url: String, r: Result<String, String>) {
+        let label = r.unwrap_or_else(|e| {
+            eprintln!("tracks: {e}");
+            "Audio tracks: couldn't check this one".into()
+        });
+        self.tracks.insert(url, label);
+        self.tracks_focus(ui);
     }
 }

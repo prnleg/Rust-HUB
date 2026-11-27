@@ -262,6 +262,34 @@ pub async fn youtube_play(Path(id): Path<String>) -> Response {
     }
 }
 
+/// `/api/youtube/info/{id}` -> three text lines: title, channel, thumbnail URL (YouTube oEmbed).
+/// Plain text so the phone remote (no JSON library) can read it.
+pub async fn youtube_info(State(st): State<Shared>, Path(id): Path<String>) -> Response {
+    if !youtube::valid_id(&id) {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let url = format!(
+        "https://www.youtube.com/oembed?format=json&url=https://www.youtube.com/watch?v={id}"
+    );
+    let v: serde_json::Value = match st.http.get(&url).send().await {
+        Ok(r) if r.status().is_success() => r.json().await.unwrap_or_default(),
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    let line = |k: &str| {
+        v[k].as_str()
+            .unwrap_or("")
+            .replace(['\r', '\n'], " ")
+            .trim()
+            .to_string()
+    };
+    format!(
+        "{}\n{}\nhttps://i.ytimg.com/vi/{id}/mqdefault.jpg\n",
+        line("title"),
+        line("author_name")
+    )
+    .into_response()
+}
+
 #[derive(serde::Deserialize)]
 pub struct CoverQuery {
     #[serde(default)]

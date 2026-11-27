@@ -64,10 +64,15 @@ pub async fn transcode(State(st): State<Shared>, Query(q): Query<TranscodeQuery>
         return StatusCode::FORBIDDEN.into_response();
     }
     let start = format!("{:.3}", q.t.max(0.0));
+    const THREADS: &str = "6";
     let mut cmd = Command::new("ffmpeg");
     cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin"])
         // Network protocols only: a crafted playlist can't make ffmpeg read local files.
         .args(["-protocol_whitelist", "http,https,tcp,tls,crypto"])
+        // Few threads: ffmpeg's default (one per CPU, for the decoder *and* the encoder) used
+        // 84 threads and ~1 GB on a 16-thread server — the container's limit — and then crawled.
+        // 6 + 6: 1080p60 -> 30 at 1.7x real time on a busy 8-core server, ~400 MB.
+        .args(["-threads", THREADS])
         // Seek in the source before decoding (fast: byte-range requests).
         .args(["-ss", &start])
         .args([
@@ -95,7 +100,7 @@ pub async fn transcode(State(st): State<Shared>, Query(q): Query<TranscodeQuery>
             .args(["-i", &q.audio])
             .args(["-map", "0:v:0", "-map", "1:a:0"]);
     }
-    cmd.args(["-sn", "-dn"])
+    cmd.args(["-sn", "-dn", "-threads", THREADS, "-filter_threads", "2"])
         // The Pi decodes 1080p at 30 fps at most (1080p60 dropped ~90% of frames).
         .args(["-fpsmax", "30"])
         // Video: H.264 High@4.1, 8-bit, at most 1920x1080, capped bitrate for the Pi's Wi-Fi.

@@ -9,7 +9,11 @@
 //!   GET  /state       {"screen": "home" | "player" | "other"}
 //!   POST /key/<name>  up down left right select back home option prev-tab next-tab playpause subs
 //!   POST /text        body = text to search for on the TV
-//!   POST /play        body = a YouTube link (or video id) to play on the TV
+//!   POST /play        body = a YouTube link (or video id) to play on the TV now
+//!   GET  /queue       {"items": [{id, title, channel, thumb}], "playing": bool}
+//!   POST /queue/add   body = link: at the end (starts it when nothing plays and the queue is empty)
+//!   POST /queue/next  body = link: first in the queue
+//!   POST /queue/play/<i> · /queue/up/<i> · /queue/remove/<i> · /queue/skip · /queue/clear
 //!
 //! Security: pairing key. The TV shows a QR code with `/?k=<key>` (Settings → System → Phone
 //! remote); opening it stores the key as a cookie (HttpOnly, SameSite=Strict). Every other request
@@ -23,6 +27,8 @@ use std::os::unix::net::UnixStream;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
+
+mod queue;
 
 const PAGE: &str = include_str!("page.html");
 const MPV: &str = "/tmp/mpv.sock";
@@ -82,6 +88,7 @@ fn main() {
         .unwrap_or_else(|_| hub_config::load().remote.port.to_string());
     let listener = TcpListener::bind(format!("0.0.0.0:{port}")).expect("bind");
     let _ = key();
+    queue::spawn_socket();
     eprintln!("hub-remote on :{port}");
     for conn in listener.incoming().flatten() {
         if CONNS.fetch_add(1, Ordering::SeqCst) >= MAX_CONNS {
@@ -186,20 +193,67 @@ fn handle(mut conn: TcpStream) -> std::io::Result<()> {
         }
         ("POST", "/play") => match youtube_id(body.trim()) {
             Some(id) => {
-                if screen() == "player" {
-                    mpv(r#"{"command":["quit"]}"#);
-                    std::thread::sleep(Duration::from_secs(3)); // Rust-HUB comes back
-                }
-                hub(&format!("youtube {id}"));
+                play_now(&id, "");
                 ("204 No Content", "text/plain", String::new())
             }
             None => ("400 Bad Request", "text/plain", "Not a YouTube link".into()),
         },
+        ("GET", "/queue") => (
+            "200 OK",
+            "application/json",
+            queue::json(screen() == "player"),
+        ),
+        ("POST", "/queue/add" | "/queue/next") => match youtube_id(body.trim()) {
+            Some(id) if screen() != "player" && queue::is_empty() => {
+                play_now(&id, "");
+                ("200 OK", "text/plain", "playing".into())
+            }
+            Some(id) => {
+                queue::add(&id, path == "/queue/next", queued_on_tv);
+                ("200 OK", "text/plain", "queued".into())
+            }
+            None => ("400 Bad Request", "text/plain", "Not a YouTube link".into()),
+        },
+        ("POST", "/queue/skip") => {
+            if let Some(i) = queue::take(0) {
+                play_now(&i.id, &i.title);
+            }
+            ("204 No Content", "text/plain", String::new())
+        }
+        ("POST", "/queue/clear") => {
+            queue::clear();
+            ("204 No Content", "text/plain", String::new())
+        }
+        ("POST", p) if p.starts_with("/queue/") => {
+            let mut it = p[7..].split('/');
+            let (op, i) = (
+                it.next().unwrap_or(""),
+                it.next().and_then(|n| n.parse().ok()),
+            );
+            match (op, i) {
+                ("play", Some(i)) => {
+                    if let Some(item) = queue::take(i) {
+                        play_now(&item.id, &item.title);
+                    }
+                }
+                ("up", Some(i)) => queue::up(i),
+                ("remove", Some(i)) => {
+                    queue::take(i);
+                }
+                _ => {
+                    return write!(
+                        conn,
+                        "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    );
+                }
+            }
+            ("204 No Content", "text/plain", String::new())
+        }
         _ => ("404 Not Found", "text/plain", "not found".into()),
     };
     write!(
         conn,
-        "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-ancestors 'none'\r\nConnection: close\r\n\r\n{out}",
+        "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' https://i.ytimg.com; frame-ancestors 'none'\r\nConnection: close\r\n\r\n{out}",
         out.len()
     )
 }
@@ -232,6 +286,40 @@ fn send(path: &str, line: &str) -> bool {
 
 fn mpv(json: &str) -> bool {
     send(MPV, json)
+}
+
+/// JSON string body (for an mpv command argument).
+fn jstr(s: &str) -> String {
+    let mut o = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            c if (c as u32) < 0x20 => o.push(' '),
+            c => o.push(c),
+        }
+    }
+    o.push('"');
+    o
+}
+
+/// Play a YouTube video now (stops what's playing; Rust-HUB starts it).
+fn play_now(id: &str, title: &str) {
+    if screen() == "player" {
+        mpv(r#"{"command":["quit"]}"#);
+        std::thread::sleep(Duration::from_secs(3)); // Rust-HUB comes back
+    }
+    hub(&format!("youtube {id} {title}").trim_end().to_string());
+}
+
+/// While a video plays: "Added to the queue" message on the TV (hub.lua).
+fn queued_on_tv(title: &str, len: usize) {
+    if screen() == "player" {
+        mpv(&format!(
+            r#"{{"command":["script-message","hub-queued",{},"{len}"]}}"#,
+            jstr(title)
+        ));
+    }
 }
 
 fn hub(line: &str) -> bool {

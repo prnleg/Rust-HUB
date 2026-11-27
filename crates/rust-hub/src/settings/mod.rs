@@ -21,7 +21,7 @@ use crate::nav::Action;
 use crate::{App, AppWindow, Msg, content, demo};
 
 /// One settings row.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Id {
     SubLang,
     SubSize,
@@ -178,6 +178,51 @@ pub struct SettingsFocus {
     confirm: Option<(Id, Instant)>,
     /// Last speed test result.
     speed: Option<String>,
+    /// Values that need a program to read (Bluetooth, network, power, ...): read on a worker
+    /// thread when a category is shown, so moving through Settings never waits for them.
+    facts: std::collections::HashMap<Id, String>,
+}
+
+/// Rows whose value comes from running a program (slow on a Pi 3: 50-300 ms each).
+fn is_fact(id: Id) -> bool {
+    matches!(
+        id,
+        Speaker | PairPhone | PairController | Controller | Network | Storage | Power | About
+    )
+}
+
+/// Read one such value (worker thread).
+fn fact(id: Id) -> String {
+    match id {
+        Speaker => match bt_status().as_str() {
+            "on" | "pairing" => "On",
+            "off" => "Off",
+            _ => "Not available",
+        }
+        .into(),
+        PairPhone => match bt_status().as_str() {
+            "pairing" => "Visible for 2 min…",
+            "" => "—",
+            _ => "A to start",
+        }
+        .into(),
+        PairController => if run(
+            "systemctl",
+            &["is-active", "hub-bt-pair-controller.service"],
+        ) == "active"
+        {
+            "Searching…"
+        } else {
+            "A to start"
+        }
+        .into(),
+        Controller => controller(),
+        Network => network(),
+        Storage => storage(),
+        Power => power(),
+        About => about(),
+        _ => String::new(),
+    }
 }
 
 impl App {
@@ -223,29 +268,13 @@ impl App {
                     format!("After {} min idle", p.dark_min)
                 }
             }
-            Speaker => match bt_status().as_str() {
-                "on" | "pairing" => "On",
-                "off" => "Off",
-                _ => "Not available",
-            }
-            .into(),
-            PairPhone => match bt_status().as_str() {
-                "pairing" => "Visible for 2 min…",
-                "" => "—",
-                _ => "A to start",
-            }
-            .into(),
-            PairController => if run(
-                "systemctl",
-                &["is-active", "hub-bt-pair-controller.service"],
-            ) == "active"
-            {
-                "Searching…"
-            } else {
-                "A to start"
-            }
-            .into(),
-            Controller => controller(),
+            Speaker | PairPhone | PairController | Controller | Network | Storage | Power
+            | About => self
+                .set
+                .facts
+                .get(&id)
+                .cloned()
+                .unwrap_or_else(|| "…".into()),
             GameQuality => GAME_MODES[p.game_mode.min(GAME_MODES.len() - 1)].0.into(),
             WakePc => if pc_mac().is_some() {
                 "A to send"
@@ -267,12 +296,8 @@ impl App {
             },
             Refresh => "A to refresh".into(),
             ClearContinue => "A twice".into(),
-            Network => network(),
             PhoneRemote => "A: show the pairing code".into(),
             SpeedTest => self.set.speed.clone().unwrap_or_else(|| "A to test".into()),
-            Storage => storage(),
-            Power => power(),
-            About => about(),
             RestartHub | Reboot | Shutdown => String::new(),
         }
     }
@@ -328,6 +353,7 @@ impl App {
             return false;
         }
         let n_rows = CATS[self.set.cat].1.len();
+        let cat_before = self.set.cat;
         match (self.set.row, action) {
             (None, Action::Up) if self.set.cat == 0 => self.nav.in_tabs = true,
             (None, Action::Up) => self.set.cat -= 1,
@@ -343,9 +369,40 @@ impl App {
             }
             _ => return true,
         }
+        if self.set.cat != cat_before {
+            self.refresh_facts(ui);
+        }
         self.sync(ui);
         self.settings_sync(ui);
         true
+    }
+
+    /// Read the shown category's slow values on a worker thread (-> `Msg::Facts`).
+    pub(crate) fn refresh_facts(&self, ui: &AppWindow) {
+        let ids: Vec<Id> = CATS[self.set.cat.min(CATS.len() - 1)]
+            .1
+            .iter()
+            .copied()
+            .filter(|id| is_fact(*id))
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        let weak = ui.as_weak();
+        std::thread::spawn(move || {
+            let facts = ids.into_iter().map(|id| (id, fact(id))).collect();
+            if let Ok(mut q) = crate::INBOX.lock() {
+                q.push(Msg::Facts(facts));
+            }
+            let _ = weak.upgrade_in_event_loop(|ui| ui.invoke_inbox());
+        });
+    }
+
+    pub fn on_facts(&mut self, ui: &AppWindow, facts: Vec<(Id, String)>) {
+        self.set.facts.extend(facts);
+        if self.settings_tab() == Some(self.nav.tab) {
+            self.settings_sync(ui);
+        }
     }
 
     /// Second press within 4 s?

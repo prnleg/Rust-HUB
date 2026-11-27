@@ -27,6 +27,15 @@ local function read_request()
 end
 local request = read_request()
 
+-- YouTube queue (hub-remote): a JSON list of {id, title, channel, thumb}; {} if none.
+local function read_queue()
+    local f = io.open("/run/hub-remote/queue.json", "r")
+    if not f then return {} end
+    local t = f:read("*a")
+    f:close()
+    return utils.parse_json(t or "") or {}
+end
+
 -- Shared secret for hub-server (progress reports).
 -- (hub-player passes it: --script-opts=hub-key=...)
 local server_key = mp.get_opt("hub-key") or ""
@@ -477,11 +486,11 @@ mp.observe_property("pause", "bool", function(_, paused)
 end)
 -- Up next: countdown on black after the last frame; A / timeout = play it (Rust-HUB reads
 -- /tmp/hub-next when it comes back), B = back to the menu.
-local function start_upnext()
+local function start_upnext(kind)
     local function go()
         local f = io.open("/tmp/hub-next", "w")
         if f then
-            f:write("1")
+            f:write(kind or "1")
             f:close()
         end
         mp.command("quit")
@@ -499,12 +508,27 @@ local function start_upnext()
     animate(0.3)
 end
 
+-- The phone added a video to the queue while this one plays.
+mp.register_script_message("hub-queued", function(title, n)
+    local count = tonumber(n) or 1
+    mp.osd_message(string.format("Added to the queue: %s   ·   %d in the queue", title or "YouTube video", count), 5)
+end)
+
 -- mpv runs with --idle=yes (so a failed source doesn't end the player): quit ourselves.
 mp.register_event("end-file", function(e)
     if e.reason == "eof" then
         report(movie_dur(), true)
         if request.next and request.next.label then
             start_upnext()
+            return
+        end
+        -- YouTube queue from the phone remote (hub-remote mirrors it here).
+        local q = read_queue()
+        if q[1] then
+            local more = #q - 1
+            request.next = { label = q[1].title or "YouTube video",
+                title = more > 0 and string.format("From the queue · %d more after this", more) or "From the queue" }
+            start_upnext("queue")
             return
         end
         mp.command("quit")

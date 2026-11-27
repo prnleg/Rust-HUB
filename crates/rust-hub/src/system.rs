@@ -29,6 +29,14 @@ impl App {
 
     /// Fade to black with "Opening X…", then hand the screen over.
     pub(crate) fn launch(&self, ui: &AppWindow, service: &str, title: &str) {
+        // Come back to the same tab / card afterwards (the player writes its own, richer file).
+        if service != "hub-player.service" {
+            let ret = serde_json::json!({
+                "tab": self.nav.tab, "row": self.nav.row,
+                "col": self.nav.cols.get(self.nav.row).copied().unwrap_or(0),
+            });
+            let _ = std::fs::write(crate::details::RETURN_FILE, ret.to_string());
+        }
         let service = service.to_string();
         ui.set_launching(format!("Opening {title}…").into());
         let weak = ui.as_weak();

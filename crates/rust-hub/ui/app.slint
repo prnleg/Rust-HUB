@@ -333,6 +333,8 @@ export component AppWindow inherits Window {
     in property <[StreamLine]> p-items;
     in property <int> p-index;
     in property <string> p-status;
+    // Audio / subtitle tracks of the focused stream ("" = unknown yet).
+    in property <string> p-tracks;
     // Shown on media tabs while they have no rows yet.
     in property <string> media-status: @tr("Loading your catalogs…");
     // Status bar
@@ -340,6 +342,8 @@ export component AppWindow inherits Window {
     in property <bool> pc-online;
     in property <bool> server-online;
     in property <bool> low-power;
+    // Name of a connected Bluetooth device that isn't a controller (phone on the speaker); "" = none.
+    in property <string> bt-device;
     // Temperature: "14°" in the top bar, "14° · Partly cloudy" in the screensaver
     in property <string> weather;
     in property <string> weather-long;
@@ -748,6 +752,24 @@ export component AppWindow inherits Window {
                 font-size: 16px;
                 vertical-alignment: center;
             }
+            if root.bt-device != "": HorizontalLayout {
+                spacing: 6px;
+                Rectangle {
+                    width: 9px;
+                    height: 9px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 4.5px;
+                    background: Theme.accent;
+                }
+                Text {
+                    text: root.bt-device;
+                    color: Theme.text;
+                    font-size: 16px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    max-width: 220px;
+                }
+            }
             for item in [
                 { label: @tr("PC"), on: root.pc-online },
                 { label: @tr("Server"), on: root.server-online },
@@ -959,9 +981,22 @@ export component AppWindow inherits Window {
                 color: Theme.text-dim;
                 font-size: 20px;
             }
+            // Tracks of the focused stream
+            Text {
+                x: 32px;
+                y: parent.height - 62px;
+                width: parent.width - 64px;
+                height: 48px;
+                text: root.p-tracks;
+                color: Theme.text;
+                font-size: 16px;
+                wrap: word-wrap;
+                overflow: elide;
+                vertical-alignment: center;
+            }
             Rectangle {
                 y: 90px;
-                height: parent.height - 140px;
+                height: parent.height - 160px;
                 clip: true;
                 Rectangle {
                     y: -max(0, root.p-index - 4) * 76px;

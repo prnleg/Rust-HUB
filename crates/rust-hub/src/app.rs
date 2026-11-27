@@ -44,6 +44,12 @@ pub enum Msg {
     Remote(String),
     /// Settings → speed test result (Mbit/s).
     Speed(Result<f64, String>),
+    /// Stream picker: a stream stayed focused long enough, look up its tracks (url).
+    TracksDue(String),
+    /// Stream picker: tracks of a stream (url, label).
+    Tracks(String, Result<String, String>),
+    /// Settings values read on a worker thread.
+    Facts(Vec<(settings::Id, String)>),
 }
 pub static INBOX: Mutex<Vec<Msg>> = Mutex::new(Vec::new());
 
@@ -68,6 +74,10 @@ pub struct App {
     pub(crate) toast_timer: Timer,
     pub(crate) tab_timer: Timer,
     pub(crate) launch_timer: Timer,
+    /// Stream picker: waits ~1 s on a focused stream before probing its tracks.
+    pub(crate) tracks_timer: Timer,
+    /// Stream picker: url -> tracks label ("" = being looked up).
+    pub(crate) tracks: HashMap<String, String>,
     pub(crate) hero_timer: Timer,
     /// Power menu: (button, time) of the first press; a second press within 4 s confirms.
     pub(crate) pending_power: Option<(usize, std::time::Instant)>,
@@ -273,7 +283,8 @@ impl App {
     /// Switch focus state to the current tab.
     pub(crate) fn load_tab(&mut self, ui: &AppWindow) {
         if self.settings_tab() == Some(self.nav.tab) {
-            self.settings_sync(ui); // fresh numbers (network, power, …)
+            self.refresh_facts(ui); // fresh numbers (network, power, …)
+            self.settings_sync(ui);
         }
         let in_tabs = self.nav.in_tabs;
         self.nav.set_rows(row_lens(&self.tabs[self.nav.tab]));

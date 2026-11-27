@@ -95,6 +95,27 @@ every proposal states it).
       reload in the new colours; the choice survives a restart
 - [ ] Player overlay uses the skin's accent colour
 
+### Fixes from the owner's first tests — 2026-11-27 (D61)
+- [ ] AirPlay: the "waiting" card disappears once the phone starts mirroring (black around the picture).
+- [ ] AirPlay: one B / Xbox press leaves (if a press is still lost, it's the radio: see D61).
+- [ ] Back from Games or AirPlay: same tab and card as before (not Home).
+- [ ] Settings: moving to Bluetooth / System doesn't lag; values show "…" for a moment, then fill in.
+- [ ] Status bar: a phone connected over Bluetooth shows as an accent dot with its name.
+- [ ] Phone on the speaker + controller together: controller keeps working and can reconnect.
+- [ ] iPhone: after "Forget This Device" + pairing again, the TV is in the AirPlay/audio output list and music plays; Now Playing shows.
+- [ ] Controller input with the phone connected: no delay-then-burst. If it still happens, the fix is hardware (USB cable, or a USB Bluetooth dongle just for the controller) — the Pi 3 shares one radio for Wi-Fi + Bluetooth.
+- [ ] Games: Settings → Games → Stream quality → "720p · 30 fps · 8 Mbit/s": less lag in action scenes?
+
+### Second round — 2026-11-27 (D62–D65)
+- [ ] Bluetooth music with the controller in use: fewer skips than before (medium SBC quality + 1 s buffer). `journalctl -u bluealsa | grep bit-pool` should show max 35.
+- [ ] Player: one B shows "Stop watching?" and stays; B again (or Exit) quits; the Xbox button still quits at once.
+- [ ] Stream picker: rest ~1 s on a stream → "Checking audio tracks…" → "Audio: Portuguese 5.1 · English 5.1 · Subtitles in the file: …".
+- [ ] YouTube 60 fps videos for 20+ min: no slowdown (hub-server ffmpeg ~400 MB instead of 1 GB).
+- [ ] Phone, while a video plays: paste a link → Play now / Play next / Add to queue; TV shows "Added to the queue: <title>".
+- [ ] Phone Up next list: thumbnails + titles, ▲ / ▶ / ✕, Skip to next, Clear.
+- [ ] End of a YouTube video with a queue: Up next countdown with the next title; A / timeout plays it, B = menu.
+- [ ] Nothing playing + empty queue: "Play" / "Add to queue" start the video at once.
+
 ## Planned (owner-approved list, 2026-11-27)
 
 ### Next batch (recommended order) — ✅ all built 2026-11-27, TV tests above

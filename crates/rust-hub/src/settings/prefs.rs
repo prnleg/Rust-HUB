@@ -9,10 +9,12 @@ pub(super) const DARK_MIN: [u64; 4] = [15, 30, 60, 0]; // 0 = never
 pub(super) const SUB_LANGS: [&str; 3] = ["pob", "eng", "off"];
 pub(super) const SUB_SIZES: [u64; 3] = [38, 46, 56];
 /// (label, RESOLUTION, FPS, BITRATE) for hub-moonlight.
-pub(super) const GAME_MODES: [(&str, &str, u32, u32); 3] = [
+pub(super) const GAME_MODES: [(&str, &str, u32, u32); 4] = [
     ("1080p · 30 fps · 15 Mbit/s", "-1080", 30, 15000),
     ("1080p · 60 fps · 10 Mbit/s", "-1080", 60, 10000),
     ("720p · 60 fps · 10 Mbit/s", "-720", 60, 10000),
+    // Weak Wi-Fi (2.4 GHz shared with the Bluetooth controller): fewest dropped frames.
+    ("720p · 30 fps · 8 Mbit/s", "-720", 30, 8000),
 ];
 
 pub(super) fn d_saver() -> u64 {

@@ -1,5 +1,5 @@
 //! Commands from the phone remote (`hub-remote`, port 8080) on a local socket, one line each:
-//! `key <action>`, `text <search>`, `youtube <video id>`.
+//! `key <action>`, `text <search>`, `youtube <video id> [title]`.
 
 use std::io::{BufRead, BufReader};
 use std::os::unix::net::UnixListener;
@@ -44,10 +44,16 @@ impl App {
                 if self.saver.active {
                     self.wake(ui);
                 }
+                // "youtube <id> [title]"
+                let (id, title) = arg.trim().split_once(' ').unwrap_or((arg.trim(), ""));
                 let item = demo::Item {
-                    id: arg.trim().to_string(),
+                    id: id.to_string(),
                     kind: "youtube".into(),
-                    title: "YouTube video".into(),
+                    title: if title.trim().is_empty() {
+                        "YouTube video".into()
+                    } else {
+                        title.trim().to_string()
+                    },
                     ..Default::default()
                 };
                 self.play_youtube(ui, &item);
@@ -79,4 +85,17 @@ impl App {
         self.search_restore(ui, &text.to_lowercase());
         self.sync(ui);
     }
+}
+
+/// Take the first video of the phone's YouTube queue (hub-remote): (id, title).
+pub fn queue_pop() -> Option<(String, String)> {
+    use std::io::{BufRead, BufReader, Write};
+    let mut s = std::os::unix::net::UnixStream::connect("/run/hub-remote/queue.sock").ok()?;
+    s.set_read_timeout(Some(std::time::Duration::from_secs(2)))
+        .ok()?;
+    s.write_all(b"pop\n").ok()?;
+    let mut line = String::new();
+    BufReader::new(s).read_line(&mut line).ok()?;
+    let (id, title) = line.trim_end().split_once('\t')?;
+    (!id.is_empty()).then(|| (id.to_string(), title.to_string()))
 }

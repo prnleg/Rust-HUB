@@ -95,6 +95,8 @@ fn main() -> Result<(), slint::PlatformError> {
         toast_timer: Timer::default(),
         tab_timer: Timer::default(),
         launch_timer: Timer::default(),
+        tracks_timer: Timer::default(),
+        tracks: HashMap::new(),
         hero_timer: Timer::default(),
         pending_power: None,
         imgs: Images::default(),
@@ -272,8 +274,12 @@ fn main() -> Result<(), slint::PlatformError> {
                         if !ok {
                             a.show_toast(&ui, "That didn't work (see the Pi log)".into());
                         }
+                        a.refresh_facts(&ui);
                         a.settings_sync(&ui);
                     }
+                    Msg::Facts(f) => a.on_facts(&ui, f),
+                    Msg::TracksDue(url) => a.on_tracks_due(&ui, url),
+                    Msg::Tracks(url, r) => a.on_tracks(&ui, url, r),
                 }
             }
         });
@@ -308,6 +314,12 @@ fn main() -> Result<(), slint::PlatformError> {
         // Stremio account state (Settings; signed-in add-ons are used by hub-server).
         app.borrow().account_call(&ui, content::fetch_account);
         // Coming back from the player: reopen the title page right away; home focus follows the rows.
+        // Up next from the phone's YouTube queue (hub.lua wrote "queue" into the next flag).
+        let queue_next =
+            std::fs::read_to_string(details::NEXT_FILE).is_ok_and(|s| s.trim() == "queue");
+        if queue_next {
+            let _ = std::fs::remove_file(details::NEXT_FILE);
+        }
         let back = details::take_return();
         // Up next flag is only valid together with the return file it belongs to.
         let _ = std::fs::remove_file(details::NEXT_FILE);
@@ -330,6 +342,12 @@ fn main() -> Result<(), slint::PlatformError> {
             if let Some(msg) = details::take_play_error() {
                 a.show_toast(&ui, msg);
             }
+        }
+        if queue_next && let Some((id, title)) = remote::queue_pop() {
+            if let Ok(mut q) = INBOX.lock() {
+                q.push(Msg::Remote(format!("youtube {id} {title}")));
+            }
+            ui.invoke_inbox();
         }
         // Home rows: retry every 30 s until the server answers, then refresh every 30 min.
         let weak = ui.as_weak();
@@ -404,13 +422,19 @@ fn main() -> Result<(), slint::PlatformError> {
 
     // Bluetooth speaker: Now Playing (polls BlueZ; nothing happens while no phone is connected)
     {
-        let weak = ui.as_weak();
-        nowplaying::spawn(move |t| {
-            if let Ok(mut q) = INBOX.lock() {
-                q.push(Msg::NowPlaying(t));
-            }
-            let _ = weak.upgrade_in_event_loop(|ui| ui.invoke_inbox());
-        });
+        let (weak, weak2) = (ui.as_weak(), ui.as_weak());
+        nowplaying::spawn(
+            move |t| {
+                if let Ok(mut q) = INBOX.lock() {
+                    q.push(Msg::NowPlaying(t));
+                }
+                let _ = weak.upgrade_in_event_loop(|ui| ui.invoke_inbox());
+            },
+            move |dev| {
+                let name: SharedString = dev.unwrap_or_default().into();
+                let _ = weak2.upgrade_in_event_loop(move |ui| ui.set_bt_device(name));
+            },
+        );
     }
 
     // Status bar (PC, server, power)

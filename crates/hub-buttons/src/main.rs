@@ -1,5 +1,6 @@
 //! hub-buttons (installed as `hub-home-button`): while AirPlay (uxplay.service) or the player
-//! (hub-player.service) has the screen, the Xbox / Guide button or B on any gamepad goes home.
+//! (hub-player.service) has the screen, the Xbox / Guide button on any gamepad goes home; B too
+//! during AirPlay (the player handles B itself: "Stop watching?").
 //! Elsewhere it does nothing (Rust-HUB reads its own input; Moonlight passes buttons to the PC).
 //!
 //! Also: AirPlay idle return. When nobody mirrors (no connection on UxPlay's TCP 7000) for 5 min,
@@ -53,9 +54,13 @@ fn watch(
             break;
         };
         for ev in events {
+            // Xbox button: AirPlay and the player. B: AirPlay only (the player asks
+            // "Stop watching?" on B itself).
             if let EventSummary::Key(_, code, 1) = ev.destructure()
                 && HOME_KEYS.contains(&code)
-                && let Some(unit) = TRIGGER_UNITS.iter().find(|u| active(u))
+                && let Some(unit) = TRIGGER_UNITS
+                    .iter()
+                    .find(|u| (code == KeyCode::BTN_MODE || **u == "uxplay.service") && active(u))
             {
                 let mut l = last.lock().unwrap();
                 if l.elapsed() >= DEBOUNCE {
@@ -67,6 +72,18 @@ fn watch(
     }
     println!("lost {path}");
     watched.lock().unwrap().remove(&path);
+}
+
+/// Black out the framebuffer: the "AirPlay, waiting" card would otherwise show around the
+/// mirrored picture (a phone's video doesn't fill a 16:9 screen).
+fn clear_screen() {
+    use std::io::Write;
+    let Ok(mut fb) = std::fs::OpenOptions::new().write(true).open("/dev/fb0") else {
+        return;
+    };
+    let zeros = [0u8; 64 * 1024];
+    // Write until the end of the framebuffer (the write fails there).
+    while fb.write(&zeros).is_ok_and(|n| n > 0) {}
 }
 
 /// Somebody connected to UxPlay (an established TCP connection on port 7000)?
@@ -82,9 +99,13 @@ fn main() {
     let last = Arc::new(Mutex::new(Instant::now() - DEBOUNCE));
     let (mut idle_since, mut had_client): (Option<Instant>, bool) = (None, false);
     loop {
-        // AirPlay idle return
-        if active("uxplay.service") {
+        // AirPlay idle return (checked every second while AirPlay runs)
+        let airplay = active("uxplay.service");
+        if airplay {
             if airplay_client() {
+                if !had_client {
+                    clear_screen();
+                }
                 had_client = true;
                 idle_since = Some(Instant::now());
             } else {
@@ -116,6 +137,10 @@ fn main() {
             let (w, l) = (watched.clone(), last.clone());
             thread::spawn(move || watch(dev, p, w, l));
         }
-        thread::sleep(RESCAN);
+        thread::sleep(if airplay {
+            Duration::from_secs(1)
+        } else {
+            RESCAN
+        });
     }
 }

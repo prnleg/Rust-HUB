@@ -27,7 +27,9 @@ Threat model, what protects each part, how it was tested, and what is accepted. 
   syscall filter, 16 MB), **pairing key** (QR code on the TV → HttpOnly SameSite=Strict cookie),
   POSTs need the `x-hub` header (blocks cross-site requests from web pages), 16 connections max,
   8 KB lines, 5 s timeouts, security headers. No sudo: "back to the menu" = a file watched by the
-  root unit `hub-remote-home.path`.
+  root unit `hub-remote-home.path`. YouTube queue: in memory (max 50), local socket
+  `/run/hub-remote/queue.sock` (mode 600, service user only); the page may load thumbnails from
+  `https://i.ytimg.com` (CSP `img-src`), nothing else external.
 - **Player input**: only `http(s)` links reach mpv (stream, audio, subtitles, backups), and `--`
   ends mpv's options (a link can never become an option such as `--o=<file>`).
 - Local sockets `/tmp/rust-hub.sock` and `/tmp/mpv.sock`: owner-only (service user).

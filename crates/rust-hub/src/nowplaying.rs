@@ -42,8 +42,24 @@ fn num(v: &Value, k: &str) -> u64 {
     var(v, k).and_then(Value::as_u64).unwrap_or(0)
 }
 
-/// The first phone player BlueZ knows, if any.
-fn read() -> Option<Track> {
+/// Name of a connected Bluetooth device that is not a game controller (a phone, ...).
+fn audio_device(objects: &serde_json::Map<String, Value>) -> Option<String> {
+    objects.values().find_map(|i| {
+        let d = i.get("org.bluez.Device1")?;
+        let connected = var(d, "Connected").and_then(Value::as_bool) == Some(true);
+        (connected && text(d, "Icon") != "input-gaming").then(|| text(d, "Alias"))
+    })
+}
+
+/// (the first phone player BlueZ knows, connected non-controller device).
+fn read() -> (Option<Track>, Option<String>) {
+    let Some(objects) = objects() else {
+        return (None, None);
+    };
+    (track(&objects), audio_device(&objects))
+}
+
+fn objects() -> Option<serde_json::Map<String, Value>> {
     let out = std::process::Command::new("busctl")
         .args([
             "--system",
@@ -57,7 +73,10 @@ fn read() -> Option<Track> {
         .output()
         .ok()?;
     let v: Value = serde_json::from_slice(&out.stdout).ok()?;
-    let objects = v.pointer("/data/0")?.as_object()?;
+    v.pointer("/data/0")?.as_object().cloned()
+}
+
+fn track(objects: &serde_json::Map<String, Value>) -> Option<Track> {
     let (path, ifaces) = objects
         .iter()
         .find(|(_, i)| i.get("org.bluez.MediaPlayer1").is_some())?;
@@ -81,16 +100,25 @@ fn read() -> Option<Track> {
     })
 }
 
-/// Poll on a worker thread; `send` gets every change (None = no phone player).
-pub fn spawn(send: impl Fn(Option<Track>) + Send + 'static) {
+/// Poll on a worker thread; `send` gets every change (None = no phone player), `device` every
+/// change of the connected Bluetooth device (status bar).
+pub fn spawn(
+    send: impl Fn(Option<Track>) + Send + 'static,
+    device: impl Fn(Option<String>) + Send + 'static,
+) {
     std::thread::Builder::new()
         .name("nowplaying".into())
         .spawn(move || {
             let mut last: Option<Track> = None;
+            let mut last_dev: Option<Option<String>> = None;
             loop {
-                let t = read();
+                let (t, dev) = read();
                 if t != last {
                     send(t.clone());
+                }
+                if last_dev.as_ref() != Some(&dev) {
+                    device(dev.clone());
+                    last_dev = Some(dev);
                 }
                 let wait = if t.is_some() { 1 } else { 3 };
                 last = t;

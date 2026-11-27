@@ -36,6 +36,23 @@
   input:focus { box-shadow:0 0 0 2px var(--accent); }
   form button { padding:0 18px; background:var(--accent); font-weight:600; }
   .label { color:var(--dim); font-size:13px; margin:22px 0 -8px; }
+  .acts { display:none; gap:8px; margin-top:8px; }
+  .acts.on { display:flex; }
+  .acts button { flex:1; height:46px; font-size:14px; font-weight:600; }
+  .acts button.main { background:var(--accent); }
+  #queue { margin-top:14px; }
+  .qhead { display:flex; justify-content:space-between; align-items:center; margin:22px 0 8px; }
+  .qhead .label { margin:0; }
+  .qhead button { background:transparent; color:var(--accent); font-size:14px; padding:4px 0 4px 12px; }
+  .q { display:flex; gap:10px; align-items:center; background:var(--surface); border-radius:12px;
+    padding:8px; margin-bottom:8px; }
+  .q img { width:96px; height:54px; border-radius:8px; object-fit:cover; background:var(--surface2); flex:none; }
+  .q .t { flex:1; min-width:0; }
+  .q .t b { display:block; font-size:14px; font-weight:600; overflow:hidden; text-overflow:ellipsis;
+    display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; }
+  .q .t span { color:var(--dim); font-size:12px; }
+  .q button { width:36px; height:36px; background:var(--surface2); font-size:14px; flex:none; }
+  .empty { color:var(--dim); font-size:14px; padding:6px 2px; }
   #toast { position:fixed; left:50%; bottom:24px; transform:translateX(-50%); background:var(--surface2);
     padding:10px 16px; border-radius:12px; font-size:14px; opacity:0; transition:opacity .2s; pointer-events:none; }
   #toast.on { opacity:1; }
@@ -70,8 +87,17 @@
   <div class="label">Search on the TV</div>
   <form id="search"><input name="q" placeholder="Movie, series or video" autocomplete="off" enterkeyhint="search"><button>Search</button></form>
 
-  <div class="label">Play a YouTube link on the TV</div>
-  <form id="play"><input name="u" placeholder="Paste a YouTube link" autocomplete="off" inputmode="url"><button>Play</button></form>
+  <div class="label">YouTube on the TV</div>
+  <form id="play"><input name="u" placeholder="Paste a YouTube link" autocomplete="off" inputmode="url"></form>
+  <div class="acts" id="acts">
+    <button class="main" data-a="now">Play now</button>
+    <button data-a="next" id="b-next">Play next</button>
+    <button data-a="add">Add to queue</button>
+  </div>
+
+  <div class="qhead"><div class="label">Up next</div>
+    <div><button id="skip">Skip to next</button><button id="clear">Clear</button></div></div>
+  <div id="queue"><div class="empty">Nothing queued. Paste a link while something plays to add it.</div></div>
 </main>
 <div id="toast"></div>
 <script>
@@ -93,14 +119,60 @@
   document.getElementById('search').addEventListener('submit', e => { e.preventDefault();
     const q = e.target.q.value.trim(); if (!q) return; post('/text', q).then(() => toast('Searching on the TV'));
     e.target.q.blur(); });
-  document.getElementById('play').addEventListener('submit', e => { e.preventDefault();
-    const u = e.target.u.value.trim(); if (!u) return; post('/play', u).then(() => toast('Opening on the TV'));
-    e.target.u.value = ''; e.target.u.blur(); });
+  // YouTube: paste a link, then choose what to do with it.
+  const form = document.getElementById('play'), acts = document.getElementById('acts');
+  let playing = false;
+  const showActs = () => {
+    const has = form.u.value.trim() !== '';
+    acts.classList.toggle('on', has);
+    document.getElementById('b-next').style.display = playing ? '' : 'none';
+    acts.querySelector('.main').textContent = playing ? 'Play now' : 'Play';
+  };
+  form.u.addEventListener('input', showActs);
+  form.addEventListener('submit', e => { e.preventDefault(); act(playing ? 'add' : 'now'); });
+  const act = (a) => {
+    const u = form.u.value.trim(); if (!u) return;
+    const path = { now: '/play', next: '/queue/next', add: '/queue/add' }[a];
+    fetch(path, { method: 'POST', body: u, headers: { 'x-hub': '1' } })
+      .then(r => r.text().then(t => { if (!r.ok) throw new Error(t || r.status); return t; }))
+      .then(t => { toast(t === 'queued' ? (a === 'next' ? 'Plays next' : 'Added to the queue') : 'Opening on the TV');
+        form.u.value = ''; form.u.blur(); showActs(); setTimeout(loadQueue, 300); setTimeout(loadQueue, 2500); })
+      .catch(e => toast(e.message || 'TV not reachable'));
+  };
+  acts.querySelectorAll('[data-a]').forEach(b => b.addEventListener('click', () => act(b.dataset.a)));
+
+  const esc = (s) => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const qbox = document.getElementById('queue');
+  const loadQueue = () => fetch('/queue').then(r => r.json()).then(q => {
+    playing = q.playing; showActs();
+    document.getElementById('skip').style.display = q.items.length ? '' : 'none';
+    document.getElementById('clear').style.display = q.items.length ? '' : 'none';
+    if (!q.items.length) {
+      qbox.innerHTML = '<div class="empty">Nothing queued. Paste a link while something plays to add it.</div>';
+      return;
+    }
+    qbox.innerHTML = q.items.map((it, i) => `<div class="q">
+      <img src="${esc(it.thumb)}" alt="">
+      <div class="t"><b>${esc(it.title)}</b><span>${esc(it.channel)}</span></div>
+      ${i > 0 ? `<button data-q="up/${i}" aria-label="Move up">▲</button>` : ''}
+      <button data-q="play/${i}" aria-label="Play now">▶</button>
+      <button data-q="remove/${i}" aria-label="Remove">✕</button></div>`).join('');
+    qbox.querySelectorAll('[data-q]').forEach(b => b.addEventListener('click', () =>
+      post('/queue/' + b.dataset.q).then(() => {
+        if (b.dataset.q.startsWith('play')) toast('Opening on the TV');
+        setTimeout(loadQueue, 200); })));
+  }).catch(() => {});
+  document.getElementById('skip').addEventListener('click', () =>
+    post('/queue/skip').then(() => { toast('Playing the next one'); setTimeout(loadQueue, 300); }));
+  document.getElementById('clear').addEventListener('click', () =>
+    post('/queue/clear').then(() => setTimeout(loadQueue, 200)));
+
   const names = { home: 'Menu', player: 'Playing', other: 'Games / AirPlay' };
   const poll = () => fetch('/state').then(r => r.json())
     .then(s => { document.getElementById('state').textContent = names[s.screen] || ''; })
     .catch(() => { document.getElementById('state').textContent = 'offline'; });
   poll(); setInterval(poll, 3000);
+  loadQueue(); setInterval(loadQueue, 5000);
 </script>
 </body>
 </html>
