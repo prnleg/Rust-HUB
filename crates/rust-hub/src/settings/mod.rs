@@ -31,6 +31,7 @@ pub enum Id {
     Skin,
     Saver,
     Dark,
+    NowPlaying,
     Speaker,
     PairPhone,
     PairController,
@@ -63,7 +64,7 @@ pub const CATS: [(&str, &[Id]); 6] = [
     ("Screen", &[Skin, Saver, Dark]),
     (
         "Bluetooth",
-        &[Speaker, PairPhone, PairController, Controller],
+        &[NowPlaying, Speaker, PairPhone, PairController, Controller],
     ),
     ("Games", &[GameQuality, WakePc, PcInfo]),
     ("Stremio", &[Account, Refresh, ClearContinue]),
@@ -93,6 +94,7 @@ fn label(id: Id) -> &'static str {
         Skin => "Skin",
         Saver => "Screensaver",
         Dark => "Black screen",
+        NowPlaying => "Now Playing",
         Speaker => "Bluetooth speaker",
         PairPhone => "Pair a phone",
         PairController => "Pair a controller",
@@ -134,6 +136,7 @@ fn hint(id: Id) -> &'static str {
         }
         Saver => "Idle time before the slideshow starts.",
         Dark => "Idle time before the screen goes fully black.",
+        NowPlaying => "What the phone plays, with controls. Also: Y on the tab bar.",
         Speaker => "Phones can play music on the TV (Bluetooth speaker). Uses ~8 MB while on.",
         PairPhone => {
             "The TV is visible to phones for 2 minutes. Already paired phones just connect."
@@ -268,6 +271,13 @@ impl App {
                     format!("After {} min idle", p.dark_min)
                 }
             }
+            NowPlaying => match &self.np.track {
+                Some(t) if !t.title.is_empty() => {
+                    format!("♪ {} — {} · A to open", t.title, t.artist)
+                }
+                Some(_) => "A phone is connected · A to open".into(),
+                None => "Nothing playing".into(),
+            },
             Speaker | PairPhone | PairController | Controller | Network | Storage | Power
             | About => self
                 .set
@@ -462,6 +472,13 @@ impl App {
                 p.dark_min = next_in(&DARK_MIN, p.dark_min);
                 if std::env::var("RUST_HUB_DARK_SECS").is_err() {
                     self.saver.dark_after = self.prefs.dark_after();
+                }
+            }
+            NowPlaying => {
+                if self.np.track.is_some() {
+                    self.np_open(ui);
+                } else {
+                    self.show_toast(ui, "Nothing is playing from a phone".into());
                 }
             }
             Speaker => {

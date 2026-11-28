@@ -356,7 +356,10 @@ impl App {
             Action::Left => command(&t.player, "Previous"),
             Action::Right => command(&t.player, "Next"),
             Action::Up | Action::Down => {}
-            _ => self.np_close(ui),
+            _ => {
+                self.np_close(ui);
+                self.show_toast(ui, "Now Playing again: Y on the tab bar".into());
+            }
         }
     }
 

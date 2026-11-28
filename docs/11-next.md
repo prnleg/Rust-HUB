@@ -162,5 +162,12 @@ every proposal states it).
 - Screensaver clock dot artifacts (R13).
 
 ### Hardware (owner)
+- **USB Bluetooth adapter** (e.g. TP-Link UB500, Realtek RTL8761B; firmware in Pi OS `firmware-realtek`).
+  Measured 2026-11-27: the Pi 3's built-in Bluetooth talks to the CPU over a serial line that
+  overruns (`oe` in `/proc/tty/driver/ttyAMA`, kernel "Frame reassembly failed" / "Unexpected start
+  frame") as soon as phone audio and the controller are busy together — music skips, presses
+  arrive late in bursts, the controller drops when the phone (re)connects. Locking the CPU at
+  1200 MHz didn't help. With the adapter: `dtoverlay=disable-bt` (boot change, owner home),
+  re-pair phone + controller once. ~0 MB.
 - Proper 5 V 2.5 A power supply (undervoltage on every boot — biggest remaining risk).
 - Quality SD card + spare; heatsinks; DHCP reservation for the Pi.

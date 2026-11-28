@@ -506,6 +506,11 @@ impl App {
             self.details_action(ui, action);
             return;
         }
+        // Y on the tab bar: back to Now Playing while a phone plays music.
+        if action == Action::Option && self.nav.in_tabs && self.np.track.is_some() {
+            self.np_open(ui);
+            return;
+        }
         if self.search_action(ui, action) || self.settings_action(ui, action) {
             return;
         }
