@@ -1,6 +1,8 @@
 //! hub-server settings: `/etc/rust-hub/hub.toml` (`[hub_server]`, `[engine]`, `[server]`), with
 //! environment overrides for Docker: HUB_LISTEN / HUB_PORT, HUB_PUBLIC, HUB_ENGINE (HUB_STREMIO),
-//! HUB_ADDONS, HUB_CACHE, HUB_KEY. Features switch off when their tool isn't installed.
+//! HUB_ADDONS, HUB_CACHE, HUB_KEY, HUB_PLUTO (on/off), HUB_TV_M3U (whitespace-separated URLs),
+//! HUB_TV_YOUTUBE ("Name=@handle;Name=@handle"), HUB_ALLOW (IPs / CIDR ranges, space or comma separated).
+//! Features switch off when their tool isn't installed.
 
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -24,6 +26,13 @@ pub struct Settings {
     pub engine_down_bps: u32,
     #[cfg_attr(not(feature = "torrent"), allow(dead_code))]
     pub engine_up_bps: u32,
+    /// Live TV sources.
+    pub pluto: bool,
+    pub tv_m3u: Vec<String>,
+    /// (name, YouTube handle without "@") of live broadcasters.
+    pub tv_youtube: Vec<(String, String)>,
+    /// Clients allowed to connect (empty = any); loopback always.
+    pub allow: Vec<crate::netguard::Range>,
 }
 
 fn env(k: &str) -> Option<String> {
@@ -77,6 +86,38 @@ pub fn get() -> &'static Settings {
             youtube: c.hub_server.youtube && has_tool("yt-dlp"),
             engine_down_bps: c.hub_server.engine_download_mbps.saturating_mul(125_000),
             engine_up_bps: c.hub_server.engine_upload_mbps.saturating_mul(125_000),
+            pluto: env("HUB_PLUTO").map_or(c.hub_server.pluto_tv, |v| v != "off" && v != "0"),
+            tv_m3u: env("HUB_TV_M3U")
+                .map(|v| v.split_whitespace().map(str::to_string).collect())
+                .unwrap_or(c.hub_server.tv_playlists.clone()),
+            tv_youtube: env("HUB_TV_YOUTUBE")
+                .map(|v| v.split(';').map(str::to_string).collect::<Vec<_>>())
+                .unwrap_or(c.hub_server.tv_youtube.clone())
+                .iter()
+                .filter_map(|e| {
+                    let (name, h) = e.split_once('=')?;
+                    let h = h.trim().trim_start_matches('@');
+                    (!name.trim().is_empty() && !h.is_empty())
+                        .then(|| (name.trim().to_string(), h.to_string()))
+                })
+                .collect(),
+            allow: env("HUB_ALLOW")
+                .map(|v| {
+                    v.split([' ', ',', '\n', '\t'])
+                        .filter(|x| !x.is_empty())
+                        .map(str::to_string)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or(c.hub_server.allow.clone())
+                .iter()
+                .filter_map(|r| {
+                    let p = crate::netguard::Range::parse(r);
+                    if p.is_none() {
+                        eprintln!("HUB_ALLOW: ignoring '{r}' (not an IP or range)");
+                    }
+                    p
+                })
+                .collect(),
         }
     })
 }

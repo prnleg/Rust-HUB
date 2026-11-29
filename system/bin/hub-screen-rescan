@@ -1,0 +1,24 @@
+#!/bin/sh
+# Read the TV's screen modes (EDID) again. A TV that was off or on another input when the box
+# started answers with nothing, and Linux falls back to 1024x768. Runs as root:
+#   hub-screen-rescan            from rust-hub.service (ExecStartPre): only if the TV's info is missing
+#   hub-screen-rescan --restart  Settings → Screen → Screen resolution: also restart the home screen
+# At start (no --restart) only when the TV's info is missing: a TV in standby answers with nothing,
+# and asking it then would replace a good mode with the fallback.
+for s in /sys/class/drm/card*-HDMI-*/status; do
+  [ -w "$s" ] || continue
+  if [ "$1" = --restart ] || [ ! -s "${s%/status}/edid" ]; then
+    echo detect > "$s"
+  fi
+done
+# Wait (up to ~1 s) until the connector reports its modes again.
+i=0
+while [ $i -lt 10 ]; do
+  for m in /sys/class/drm/card*-HDMI-*/modes; do [ -s "$m" ] && i=99; done
+  [ $i -lt 99 ] && sleep 0.1
+  i=$((i + 1))
+done
+if [ "$1" = --restart ] && systemctl -q is-active rust-hub.service; then
+  systemctl restart --no-block rust-hub.service
+fi
+exit 0

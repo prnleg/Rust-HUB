@@ -1,0 +1,46 @@
+#!/bin/sh
+# Game saves + memory cards (+ resume snapshots) → hub-server, which keeps the 10 newest copies.
+#   hub-retro-backup           send a copy (after each game and once a day; unchanged = not stored)
+#   hub-retro-backup restore   put the newest copy back (e.g. on a new SD card); files on the box
+#                              with the same name are replaced
+# Skipped when hub-server runs on this box itself (standalone: the saves are already here).
+set -u
+DIR="$HOME/.local/share/rust-hub/retro"
+cfg() { /opt/rust-hub/bin/rust-hub --config "$1" 2>/dev/null; }
+URL=$(cfg server.url); URL=${URL%/}
+KEYF=$(cfg server.key_file)
+case "$URL" in
+  "" | *://127.* | *://localhost* | *://\[::1\]*) echo "hub-retro-backup: hub-server is on this box, nothing to do"; exit 0 ;;
+esac
+KEY=$(cat "$KEYF" 2>/dev/null) || { echo "hub-retro-backup: no server key"; exit 1; }
+HDR="x-hub-key: $KEY"
+
+if [ "${1:-}" = restore ]; then
+  mkdir -p "$DIR"
+  tmp=$(mktemp) || exit 1
+  if curl -fsS --max-time 120 -H @- -o "$tmp" "$URL/api/backup/retro/latest" <<EOH
+$HDR
+EOH
+  then
+    # Only the saves / states folders, no absolute paths or "..".
+    tar -xzf "$tmp" -C "$DIR" --no-same-owner --no-same-permissions saves states 2>/dev/null \
+      || tar -xzf "$tmp" -C "$DIR" --no-same-owner --no-same-permissions
+    echo "hub-retro-backup: restored into $DIR"
+  else
+    echo "hub-retro-backup: no copy on the server"
+  fi
+  rm -f "$tmp"
+  exit 0
+fi
+
+[ -d "$DIR/saves" ] || [ -d "$DIR/states" ] || exit 0
+cd "$DIR" || exit 1
+set --
+[ -d saves ] && set -- "$@" saves
+[ -d states ] && set -- "$@" states
+# The key goes through stdin (-H @-), never on the command line (other users could see it).
+tar --sort=name -cf - "$@" | gzip -n | curl -fsS --max-time 300 -H @- --data-binary @/dev/fd/3 \
+  "$URL/api/backup/retro" 3<&0 <<EOH
+$HDR
+EOH
+echo

@@ -39,9 +39,10 @@ put() { # mode src dst: install only when different
 # --- files ---------------------------------------------------------------------------------------
 install -d "$P/bin" "$P/share" /etc/rust-hub
 for f in "$HERE"/bin/*; do put 755 "$f" "$P/bin/$(basename "$f")" || true; done
-rm -rf "$P/share/player" "$P/share/skins"
+rm -rf "$P/share/player" "$P/share/skins" "$P/share/retroarch"
 cp -r "$HERE/share/player" "$P/share/player"
 [ -d "$HERE/share/skins" ] && cp -r "$HERE/share/skins" "$P/share/skins"
+[ -d "$HERE/share/retroarch" ] && cp -r "$HERE/share/retroarch" "$P/share/retroarch"
 f=0; for t in "$HERE"/share/fonts/*.ttf; do put 644 "$t" "/usr/local/share/fonts/rust-hub/$(basename "$t")" && f=1; done
 [ $f = 1 ] && fc-cache -f /usr/local/share/fonts >/dev/null 2>&1 || true
 cp "$HERE/VERSION" "$P/VERSION" 2>/dev/null || true
@@ -55,7 +56,7 @@ fi
 [ -f /etc/rust-hub/server-key ] && { chown root:"$USER_NAME" /etc/rust-hub/server-key; chmod 640 /etc/rust-hub/server-key; }
 
 # --- systemd units -------------------------------------------------------------------------------
-for u in "$HERE"/units/*.service "$HERE"/units/*.path; do
+for u in "$HERE"/units/*.service "$HERE"/units/*.path "$HERE"/units/*.timer; do
   name=$(basename "$u")
   [ "$name" = hub-server.service ] && [ $STANDALONE = 0 ] && continue
   sed "s/@USER@/$USER_NAME/g" "$u" > "$TMPD/$name"
@@ -76,6 +77,8 @@ rmdir /etc/hub 2>/dev/null || true
 rm -f /etc/systemd/system/moonlight.service.d/hub-sandbox.conf /etc/systemd/system/uxplay.service.d/hub-sandbox.conf
 rmdir /etc/systemd/system/moonlight.service.d /etc/systemd/system/uxplay.service.d 2>/dev/null || true
 rm -f /etc/systemd/system/bluealsa.service.d/hub.conf
+# The Python player wrapper became `rust-hub --player` (2026-11-28).
+rm -f "$P/bin/hub-player"
 home=$(getent passwd "$USER_NAME" | cut -d: -f6)
 rm -f "$home/rust-hub/rust-hub" "$home/rust-hub/hub-remote"; rmdir "$home/rust-hub" 2>/dev/null || true
 systemctl daemon-reload
@@ -96,8 +99,40 @@ if [ $FIREWALL = 1 ]; then
   say "firewall: only $LAN may connect"
 fi
 
+# --- retro games (only when RetroArch is installed: apt install retroarch) --------------------------
+if [ -x /usr/bin/retroarch ]; then
+  ROMS=$("$P/bin/rust-hub" --config games.roms_dir 2>/dev/null)
+  [ -n "$ROMS" ] || ROMS=/var/lib/rust-hub/roms
+  for d in snes nes megadrive gba gbc gb psx mastersystem gamegear arcade bios; do
+    install -d -o "$USER_NAME" -g "$USER_NAME" "$ROMS/$d"
+  done
+  if ! ls /var/lib/rust-hub/cores/*_libretro.so >/dev/null 2>&1; then
+    "$P/bin/hub-retro-cores" || say "retro: core download failed (run: sudo hub-retro-cores)"
+  fi
+  # Cores built for this board by bundle.sh (PlayStation for the Pi 3) replace the generic ones.
+  for c in "$HERE"/cores/*_libretro.so; do
+    [ -f "$c" ] && install -D -m 644 "$c" "/var/lib/rust-hub/cores/$(basename "$c")" && say "retro: $(basename "$c") (built for this board)"
+  done
+  say "retro games: put games in $ROMS/<system>/"
+fi
+
+# --- AirPlay with a PIN ---------------------------------------------------------------------------
+# The distro's UxPlay may be too old for -pin (Debian 12: 1.62): use the one bundle.sh built, if it
+# runs here (same libraries). The PIN is made once; the AirPlay screen shows it.
+if command -v uxplay >/dev/null 2>&1; then
+  if ! uxplay -h 2>&1 | grep -q -- '-pin' && [ -x "$HERE/extra/uxplay" ] \
+    && ! ldd "$HERE/extra/uxplay" 2>/dev/null | grep -q 'not found'; then
+    install -m 755 "$HERE/extra/uxplay" "$P/bin/uxplay" && say "airplay: UxPlay $("$P/bin/uxplay" -v 2>&1 | grep -o '[0-9][0-9.]*' | head -1) (PIN support)"
+  fi
+  if [ ! -s /etc/rust-hub/airplay-pin ]; then
+    ( umask 022; od -An -N2 -tu2 /dev/urandom | awk '{printf "%04d\n", $1 % 10000}' > /etc/rust-hub/airplay-pin )
+  fi
+fi
+
 # --- enable + (re)start --------------------------------------------------------------------------
 systemctl enable --quiet rust-hub.service hub-remote.service hub-remote-home.path hub-home-button.service
+# Game saves → hub-server once a day (a home server only; standalone skips itself).
+[ $STANDALONE = 0 ] && systemctl enable --quiet --now hub-retro-backup.timer
 [ $STANDALONE = 1 ] && systemctl enable --quiet --now hub-server.service
 if [ $changed = 1 ]; then
   systemctl restart hub-remote.service hub-home-button.service

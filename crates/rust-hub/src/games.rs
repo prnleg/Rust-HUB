@@ -142,14 +142,54 @@ impl App {
             }
         }
         self.games = apps;
-        self.tabs[t].page = demo::Page::Media(vec![row]);
+        // Gaming PC (if there is one) first, then a row per retro system with games on disk.
+        let mut rows = Vec::new();
+        if !pc_host().is_empty() {
+            rows.push(row);
+        }
+        let found = crate::retro::scan();
+        // A console page (A on its tile): only that console's games, A–Z.
+        let console = self
+            .games_console
+            .as_deref()
+            .and_then(|dir| found.iter().find(|(s, _)| s.dir == dir));
+        if let Some((sys, games)) = console {
+            rows = crate::retro::letter_rows(sys, games);
+        } else {
+            self.games_console = None;
+            if crate::retro::available() {
+                rows.push(demo::DemoRow {
+                    title: "Retro consoles".into(),
+                    wide: false,
+                    items: crate::retro::console_items(&found),
+                });
+                let recent = crate::retro::recent_items(&found);
+                if !recent.is_empty() {
+                    rows.push(demo::DemoRow {
+                        title: "Recently played".into(),
+                        wide: false,
+                        items: recent,
+                    });
+                }
+            }
+        }
+        self.tabs[t].page = demo::Page::Media(rows);
         self.rebuild_page(t);
         if self.nav.tab == t {
-            let (in_tabs, col) = (self.nav.in_tabs, self.nav.cols.first().copied());
-            self.nav.set_rows(crate::row_lens(&self.tabs[t]));
-            self.nav.in_tabs = in_tabs;
-            if let (Some(c), Some(first)) = (col, self.nav.cols.first_mut()) {
-                *first = c.min(self.games.len().saturating_sub(1));
+            // Same row / card where possible (the PC row refreshes while the tab is open).
+            let (in_tabs, row, cols) = (self.nav.in_tabs, self.nav.row, self.nav.cols.clone());
+            let lens = crate::row_lens(&self.tabs[t]);
+            self.nav.set_rows(lens.clone());
+            self.nav.in_tabs = in_tabs || lens.is_empty();
+            if !lens.is_empty() {
+                self.nav.row = row.min(lens.len() - 1);
+                for (i, c) in self.nav.cols.iter_mut().enumerate() {
+                    *c = cols
+                        .get(i)
+                        .copied()
+                        .unwrap_or(0)
+                        .min(lens[i].saturating_sub(1));
+                }
             }
             self.cols
                 .set_vec(self.nav.cols.iter().map(|c| *c as i32).collect::<Vec<_>>());

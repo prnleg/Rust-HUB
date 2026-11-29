@@ -14,10 +14,10 @@ flowchart LR
     player["hub-player<br/>mpv + hub.lua"]
     remote["hub-remote<br/>phone page :8080"]
     buttons["hub-home-button<br/>Xbox/B, AirPlay idle"]
-    apps["Moonlight · UxPlay<br/>Bluetooth speaker"]
+    apps["Moonlight · UxPlay · RetroArch<br/>Bluetooth speaker"]
   end
   subgraph SRV["hub-server (same box or home server)"]
-    api["HTTP API :7070<br/>catalogs · images · search<br/>account · history · YouTube"]
+    api["HTTP API :7070<br/>catalogs · images · search · live TV<br/>account · history · YouTube · backups"]
     engine["torrent engine<br/>built-in (librqbit) or stremio-server"]
     tc["transcoder<br/>ffmpeg → H.264"]
   end
@@ -27,11 +27,11 @@ flowchart LR
   shell -- "x-hub-key" --> api
   player --> engine
   player --> tc
-  api --> addons(("Stremio add-ons<br/>Cinemeta · YouTube · Steam · iTunes"))
+  api --> addons(("Stremio add-ons<br/>Cinemeta · YouTube · Pluto TV<br/>Steam · iTunes · libretro-thumbnails"))
 ```
 
 One app owns the screen at a time (systemd `Conflicts=`): `rust-hub`, `hub-player`, `moonlight`,
-`uxplay`. Every app exit goes through `hub-go-home`, which brings `rust-hub` back.
+`uxplay`, `retroarch`. Every app exit goes through `hub-go-home`, which brings `rust-hub` back.
 
 ## Crates (`crates/`)
 
@@ -56,7 +56,10 @@ One app owns the screen at a time (systemd `Conflicts=`): `rust-hub`, `hub-playe
 | `settings/` | Settings page (`mod.rs`), saved preferences (`prefs.rs`), Stremio sign-in (`login.rs`), device facts + QR (`sysinfo.rs`) |
 | `skin.rs` | Skins: load `skin.toml`, apply to the `Theme` global |
 | `saver.rs` | Screensaver, black screen |
-| `games.rs` · `nowplaying.rs` · `remote.rs` · `status.rs` · `system.rs` | Games tab, Bluetooth Now Playing, remote socket, status bar, launching apps / power |
+| `games.rs` · `retro.rs` | Games tab: PC apps (Moonlight), retro consoles and their A–Z pages, recently played |
+| `tv.rs` · `help.rs` · `screen.rs` | TV tab (groups, favorites, channel list for zapping), button guide, screen scale |
+| `player.rs` | `rust-hub --player`: prepares the play request and becomes mpv |
+| `nowplaying.rs` · `remote.rs` · `status.rs` · `system.rs` | Bluetooth Now Playing, remote socket, status bar, launching apps / power |
 | `content.rs` | HTTP to hub-server, image loader threads |
 | `ui/app.slint` | The whole UI; `Theme` = the skin contract |
 
@@ -74,7 +77,7 @@ Threads never touch the UI: they push a `Msg` into `INBOX` and wake the UI threa
 | Good for | Pi 4 / Pi 5 / x86 mini PCs | Pi 3 and other small boards |
 
 Features follow what's available: no ffmpeg → streams that need conversion are hidden; no yt-dlp →
-no YouTube row; no `games.pc_host` → no Games tab.
+no YouTube row; no `games.pc_host` → no PC row on the Games tab; no RetroArch → no retro consoles.
 
 Measured on a Pi 3 (32-bit), standalone hub-server with the built-in engine: 9 MB idle, 23–26 MB
 streaming; with `engine_download_mbps = 20` it delivers ~4.5 Mbit/s (enough for 720p / light 1080p;
@@ -88,6 +91,9 @@ the SD card is the limit). Pi 4/5 with Ethernet: no such limit.
 | `/opt/rust-hub/share` | `player/` (hub.lua, input.conf), `skins/` |
 | `/etc/rust-hub/hub.toml` | Configuration (example: `config/hub.example.toml`) |
 | `/etc/rust-hub/server-key` | Shared key between the box and hub-server |
+| `/etc/rust-hub/airplay-pin` | AirPlay PIN for new devices |
+| `/var/lib/rust-hub/roms/<console>/` · `/var/lib/rust-hub/cores/` | Retro games (and `bios/`), emulator cores |
+| `~/.local/share/rust-hub/retro/` | Game saves, memory cards, resume snapshots (copied to hub-server by `hub-retro-backup`) |
 | `~/.config/rust-hub/` | User choices: `settings.json`, own `skins/`, learned PC MAC |
 | `/var/lib/hub-remote/key` | Phone remote pairing key |
 | `/etc/systemd/system/*.service` | Units from `system/units` (`@USER@` filled in by the installer) |
@@ -101,7 +107,7 @@ the SD card is the limit). Pi 4/5 with Ethernet: no such limit.
 | `system/` | Everything installed on the device besides binaries: scripts (`bin/`), player (`player/`), units (`units/`), firewall |
 | `skins/` | Built-in skins (`default`, `oled`, `sunset`) |
 | `config/` | `hub.example.toml` |
-| `deploy/` | `bundle.sh` (build), `install.sh` (on the device), `deploy.sh` (both), server Docker files |
+| `deploy/` | `bundle.sh` (build; also PCSX ReARMed for the Pi 3 and UxPlay with PIN support), `install.sh` (on the device), `deploy.sh` (both), server Docker files, `stremio-server/` (allow-list gate example) |
 | `docs/` | Design docs, decisions, security, skins, install |
 
 ## Security

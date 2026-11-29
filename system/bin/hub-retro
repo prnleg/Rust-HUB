@@ -1,0 +1,39 @@
+#!/bin/sh
+# Run one retro game (retroarch.service). Rust-HUB writes the choice to /tmp/hub-retro-game:
+#   line 1: emulator core name (e.g. snes9x2010)   line 2: the game file (inside games.roms_dir)
+# Quit: the Xbox button (hub-home-button). Progress is saved on quit and loaded on the next start.
+BIN=/opt/rust-hub/bin
+CORES=/var/lib/rust-hub/cores
+F=/tmp/hub-retro-game
+ROMS=$("$BIN/rust-hub" --config games.roms_dir 2>/dev/null)
+[ -n "$ROMS" ] || ROMS=/var/lib/rust-hub/roms
+
+core=$(sed -n 1p "$F" 2>/dev/null)
+rom=$(sed -n 2p "$F" 2>/dev/null)
+rm -f "$F"
+
+# "menu": RetroArch's own menu, no game.
+if [ "$core" = menu ]; then
+  "$BIN/hub-splash" "RetroArch" "Starting…" "Quit: Xbox button" || true
+  exec retroarch --appendconfig /opt/rust-hub/share/retroarch/hub.cfg --menu
+fi
+
+# Only our cores, only files inside the games folder.
+case "$core" in "" | *[!a-z0-9_]*) echo "hub-retro: bad core '$core'"; exit 1 ;; esac
+so="$CORES/${core}_libretro.so"
+if [ ! -f "$so" ]; then
+  "$BIN/hub-splash" "This emulator isn't installed" "On the box: sudo hub-retro-cores" "Going back to the menu…" && sleep 4
+  exit 1
+fi
+real=$(realpath -e -- "$rom" 2>/dev/null) || { echo "hub-retro: no such game"; exit 1; }
+root=$(realpath -e -- "$ROMS") || exit 1
+case "$real" in "$root"/*) ;; *) echo "hub-retro: game outside $root"; exit 1 ;; esac
+
+name=$(basename "$real"); name=${name%.*}
+"$BIN/hub-splash" "$name" "Starting…" "Menu: hold View + Y  ·  Quit: Xbox button" || true
+
+mkdir -p "$HOME/.local/share/rust-hub/retro/saves" "$HOME/.local/share/rust-hub/retro/states"
+# BIOS files (some PlayStation games) go in <games folder>/bios.
+extra="$HOME/.local/share/rust-hub/retro/paths.cfg"
+printf 'system_directory = "%s/bios"\n' "$root" > "$extra"
+exec retroarch --appendconfig "/opt/rust-hub/share/retroarch/hub.cfg|$extra" -L "$so" "$real"

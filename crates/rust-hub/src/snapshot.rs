@@ -15,11 +15,28 @@ const W: u32 = 1280;
 const H: u32 = 720;
 
 /// `rust-hub --splash "Title" "Text" "Hint"`: draw a full-screen card into the Linux framebuffer
-/// (1920x1080 RGB565 on the Pi) while another app takes over the screen, then exit.
+/// (RGB565, at the framebuffer's own size: 1920x1080, 1280x720, ...) while another app takes over
+/// the screen, then exit.
 /// `HUB_SPLASH_OUT=file.png` writes a PNG instead (to review on the Mac).
 pub fn splash(title: &str, text: &str, hint: &str) -> Result<(), String> {
     use slint::ComponentHandle;
-    let (w, h) = (1920u32, 1080u32);
+    let png_out = std::env::var("HUB_SPLASH_OUT").ok();
+    // Framebuffer size and line length in bytes (sysfs); PNG review: 1920x1080.
+    let fb = |f: &str| std::fs::read_to_string(format!("/sys/class/graphics/fb0/{f}")).ok();
+    let (w, h) = png_out
+        .is_none()
+        .then(|| fb("virtual_size"))
+        .flatten()
+        .and_then(|v| {
+            let (a, b) = v.trim().split_once(',')?;
+            Some((a.parse::<u32>().ok()?, b.parse::<u32>().ok()?))
+        })
+        .filter(|&(w, h)| w > 0 && h > 0)
+        .unwrap_or((1920, 1080));
+    let stride = fb("stride")
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|&s| s >= w as usize * 2)
+        .unwrap_or(w as usize * 2);
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     let now = Rc::new(Cell::new(Duration::ZERO));
     slint::platform::set_platform(Box::new(SnapPlatform {
@@ -27,7 +44,9 @@ pub fn splash(title: &str, text: &str, hint: &str) -> Result<(), String> {
         now: now.clone(),
     }))
     .map_err(|e| e.to_string())?;
-    window.dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged { scale_factor: 1.5 });
+    window.dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged {
+        scale_factor: crate::screen::scale_for(w, h),
+    });
     window.set_size(PhysicalSize::new(w, h));
     let ui = crate::AppWindow::new().map_err(|e| e.to_string())?;
     crate::skin::use_skin(
@@ -44,7 +63,7 @@ pub fn splash(title: &str, text: &str, hint: &str) -> Result<(), String> {
         slint::platform::update_timers_and_animations();
     }
     window.request_redraw();
-    if let Ok(out) = std::env::var("HUB_SPLASH_OUT") {
+    if let Some(out) = png_out {
         let mut buf = vec![Rgb8Pixel { r: 0, g: 0, b: 0 }; (w * h) as usize];
         window.draw_if_needed(|r| {
             r.render(&mut buf, w as usize);
@@ -63,7 +82,13 @@ pub fn splash(title: &str, text: &str, hint: &str) -> Result<(), String> {
     window.draw_if_needed(|r| {
         r.render(&mut buf, w as usize);
     });
-    let bytes: Vec<u8> = buf.iter().flat_map(|p| p.0.to_le_bytes()).collect();
+    // Rows padded to the framebuffer's line length.
+    let mut bytes = vec![0u8; stride * h as usize];
+    for (y, row) in buf.chunks(w as usize).enumerate() {
+        for (x, p) in row.iter().enumerate() {
+            bytes[y * stride + x * 2..][..2].copy_from_slice(&p.0.to_le_bytes());
+        }
+    }
     std::fs::write("/dev/fb0", bytes).map_err(|e| format!("/dev/fb0: {e}"))
 }
 

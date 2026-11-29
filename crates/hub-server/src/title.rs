@@ -242,7 +242,29 @@ fn to_option(addon: &str, v: &Value) -> Option<StreamOption> {
         .or_else(|| after(&title, "⚙"))
         .unwrap_or_default();
     let mut langs = flags(&title);
-    if low.contains("dual audio") || low.contains("dual-audio") || low.contains("dublado") {
+    // Portuguese audio often shows only in the release name (Brazilian groups).
+    let pt_words = [
+        "dublado",
+        "nacional",
+        "pt-br",
+        "ptbr",
+        "pt.br",
+        "portugu",
+        "dual áudio",
+    ];
+    // "Legendado" = Portuguese subtitles only, unless it also says dubbed / dual audio.
+    let subs_only = low.contains("legendado") && !low.contains("dublado") && !low.contains("dual");
+    if !subs_only
+        && pt_words.iter().any(|w| low.contains(w))
+        && !langs.iter().any(|l| l.starts_with("PT"))
+    {
+        langs.push("PT-BR".into());
+    }
+    if low.contains("dual audio")
+        || low.contains("dual-audio")
+        || low.contains("dual áudio")
+        || low.contains("dublado")
+    {
         langs.insert(0, "Dual audio".into());
     }
     let release = title.lines().next().unwrap_or("").trim().to_string();

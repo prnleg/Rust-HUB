@@ -1,9 +1,9 @@
 [Unit]
 Description=Rust-HUB TV shell
-After=network-online.target sound.target getty@tty1.service moonlight.service uxplay.service hub-player.service
+After=network-online.target sound.target getty@tty1.service moonlight.service uxplay.service hub-player.service retroarch.service
 Wants=network-online.target
 # One screen owner at a time (moonlight / uxplay / hub-player).
-Conflicts=getty@tty1.service moonlight.service uxplay.service hub-player.service
+Conflicts=getty@tty1.service moonlight.service uxplay.service hub-player.service retroarch.service
 
 [Service]
 User=@USER@
@@ -14,10 +14,12 @@ TTYPath=/dev/tty1
 StandardInput=tty
 StandardOutput=journal
 StandardError=journal
-# Designed at 1280x720, screen is 1920x1080.
-Environment=SLINT_SCALE_FACTOR=1.5
+# Designed at 1280x720: Rust-HUB scales to the TV's mode itself (1.5 at 1080p, 1.0 at 720p).
+# Set SLINT_SCALE_FACTOR here only to force a size.
 Environment=SLINT_BACKEND=linuxkms
 Environment=RUST_HUB_FPS=1
+# Ask the TV for its modes again (it may have been off at boot): root, a few ms.
+ExecStartPre=+/opt/rust-hub/bin/hub-screen-rescan
 ExecStart=/opt/rust-hub/bin/rust-hub
 # A crash returns to the home app (Rust-HUB itself, rate-limited by systemd); skipped when another app is starting.
 ExecStopPost=+/opt/rust-hub/bin/hub-go-home

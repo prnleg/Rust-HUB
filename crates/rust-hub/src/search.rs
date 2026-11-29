@@ -35,6 +35,7 @@ pub struct Search {
 }
 
 /// Where a key-grid move ended up: a new key, or the edge it hit.
+#[derive(Debug, PartialEq, Eq)]
 pub enum Edge {
     Up,
     Right,
@@ -62,9 +63,41 @@ pub fn key_move(k: usize, a: Action, grid: usize, total: usize) -> Result<usize,
         Action::Up => Ok(at(r - 1, c)),
         Action::Down if r < rows => Ok(at(r + 1, c)),
         Action::Left if r < rows && c > 0 => Ok(k - 1),
+        // Wrap: Left on the first column goes to the end of the row.
+        Action::Left if r < rows => Ok(k + COLS - 1),
         Action::Left if r == rows && k > grid => Ok(k - 1),
         Action::Right if r < rows && c + 1 < COLS => Ok(k + 1),
         Action::Right if r == rows && k + 1 < total => Ok(k + 1),
+        Action::Right => Err(Edge::Right),
+        _ => Err(Edge::None),
+    }
+}
+
+/// Search keyboard: 6 x 6 letters/digits + a column on the right with Delete (rows 1-2),
+/// Space (3-4) and Clear (5-6), one press of → from any row.
+const SIDE: [usize; 3] = [GRID + 1, GRID, GRID + 2]; // Delete, Space, Clear (indices in KEYS)
+
+pub fn search_key_move(k: usize, a: Action) -> Result<usize, Edge> {
+    let rows = GRID / COLS;
+    if k < GRID {
+        let (r, c) = (k / COLS, k % COLS);
+        return match a {
+            Action::Up if r == 0 => Err(Edge::Up),
+            Action::Up => Ok(k - COLS),
+            Action::Down if r + 1 < rows => Ok(k + COLS),
+            Action::Left if c > 0 => Ok(k - 1),
+            Action::Right if c + 1 < COLS => Ok(k + 1),
+            // From either edge of a row to the column beside it.
+            Action::Left | Action::Right => Ok(SIDE[r / 2]),
+            _ => Err(Edge::None),
+        };
+    }
+    let slot = SIDE.iter().position(|s| *s == k).unwrap_or(0);
+    match a {
+        Action::Up if slot == 0 => Err(Edge::Up),
+        Action::Up => Ok(SIDE[slot - 1]),
+        Action::Down if slot + 1 < SIDE.len() => Ok(SIDE[slot + 1]),
+        Action::Left => Ok(slot * 2 * COLS + COLS - 1),
         Action::Right => Err(Edge::Right),
         _ => Err(Edge::None),
     }
@@ -83,7 +116,7 @@ impl App {
         self.tabs.iter().position(|t| t.name == "Search")
     }
 
-    fn on_search_tab(&self) -> bool {
+    pub(crate) fn on_search_tab(&self) -> bool {
         self.search_tab() == Some(self.nav.tab)
     }
 
@@ -96,6 +129,7 @@ impl App {
     pub fn search_sync(&self, ui: &AppWindow) {
         let keys = self.on_search_tab() && self.search.keys;
         ui.set_s_key(if keys { self.search.key as i32 } else { -1 });
+        ui.set_s_typing(keys);
         if keys {
             ui.set_in_tabs(false);
         }
@@ -138,7 +172,7 @@ impl App {
         let k = self.search.key;
         match action {
             Action::Up | Action::Down | Action::Left | Action::Right => {
-                match key_move(k, action, GRID, KEYS.len()) {
+                match search_key_move(k, action) {
                     Ok(n) => self.search.key = n,
                     Err(Edge::Up) => {
                         self.search.keys = false;
@@ -171,6 +205,25 @@ impl App {
                 }
                 self.query_changed(ui);
             }
+            // Controller shortcuts: X deletes, Y adds a space, Start jumps to the results.
+            Action::Erase => {
+                self.search.query.pop();
+                self.query_changed(ui);
+            }
+            Action::Option => {
+                if !self.search.query.is_empty() && !self.search.query.ends_with(' ') {
+                    self.search.query.push(' ');
+                    self.query_changed(ui);
+                }
+            }
+            Action::Menu if self.has_results() => {
+                self.search.keys = false;
+                self.nav.in_tabs = false;
+                self.nav.row = 0;
+                if let Some(c) = self.nav.cols.get_mut(0) {
+                    *c = 0;
+                }
+            }
             Action::Back => {
                 self.search.keys = false;
                 self.nav.in_tabs = true;
@@ -180,18 +233,47 @@ impl App {
         self.sync(ui);
     }
 
+    /// A key on a real keyboard (USB / Bluetooth) while the search keyboard is shown.
+    pub fn typed(&mut self, ui: &AppWindow, text: &str) {
+        if !self.on_search_tab() {
+            return;
+        }
+        let mut changed = false;
+        for c in text.chars() {
+            if c.is_alphanumeric() || c == ' ' || c == '-' || c == '\'' || c == ':' {
+                if c == ' ' && (self.search.query.is_empty() || self.search.query.ends_with(' ')) {
+                    continue;
+                }
+                self.search.query.extend(c.to_lowercase());
+                changed = true;
+            }
+        }
+        if changed {
+            self.search.keys = true;
+            self.nav.in_tabs = false;
+            self.query_changed(ui);
+            self.sync(ui);
+        }
+    }
+
     fn query_changed(&mut self, ui: &AppWindow) {
         ui.set_s_query(self.search.query.as_str().into());
         self.search.seq += 1;
         self.search.timer.stop();
         let q = self.search.query.trim().to_string();
         if q.chars().count() < 2 {
-            ui.set_s_status(if q.is_empty() {
-                "Type a movie or series name".into()
+            // Nothing typed: recent searches + what's popular, so often no typing is needed.
+            let rows = if q.is_empty() {
+                self.search_suggestions()
+            } else {
+                Vec::new()
+            };
+            ui.set_s_status(if q.is_empty() && rows.is_empty() {
+                "Type a movie, series, channel or video".into()
             } else {
                 SharedString::new()
             });
-            self.set_search_rows(ui, Vec::new());
+            self.set_search_rows(ui, rows);
             return;
         }
         ui.set_s_status("Searching…".into());
@@ -222,7 +304,11 @@ impl App {
         }
         match r {
             Ok(tab) => {
-                let rows = demo::rows_from(&tab);
+                let mut rows = demo::rows_from(&tab);
+                // Retro games on this box: found locally, first when the name matches.
+                if let Some(games) = crate::retro::search(&self.search.query) {
+                    rows.insert(0, games);
+                }
                 ui.set_s_status(if rows.is_empty() {
                     format!("Nothing found for “{}”", self.search.query.trim()).into()
                 } else {
@@ -252,7 +338,132 @@ impl App {
     }
 }
 
+/// Last searches that led somewhere (a result was opened), newest first.
+fn recent_file() -> std::path::PathBuf {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
+    std::path::PathBuf::from(home).join(".config/rust-hub/searches.json")
+}
+
+fn recent_searches() -> Vec<String> {
+    std::fs::read(recent_file())
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
 impl App {
+    /// Rows shown before anything is typed.
+    fn search_suggestions(&self) -> Vec<demo::DemoRow> {
+        let mut rows = Vec::new();
+        let recent: Vec<demo::Item> = recent_searches()
+            .into_iter()
+            .map(|q| demo::Item {
+                id: format!("query-{q}"),
+                kind: "query".into(),
+                title: q,
+                meta: "Search again".into(),
+                ..Default::default()
+            })
+            .collect();
+        if !recent.is_empty() {
+            rows.push(demo::DemoRow {
+                title: "Recent searches".into(),
+                wide: false,
+                items: recent,
+            });
+        }
+        // Popular: the first "Popular …" rows of Home, mixed (movie, series, movie, …).
+        if let Some(demo::Page::Media(home)) = self.tabs.first().map(|t| &t.page) {
+            let lists: Vec<&Vec<demo::Item>> = home
+                .iter()
+                .filter(|r| r.title.starts_with("Popular"))
+                .map(|r| &r.items)
+                .collect();
+            let mut items = Vec::new();
+            for i in 0..10 {
+                for l in &lists {
+                    if let Some(it) = l.get(i) {
+                        items.push(it.clone());
+                    }
+                }
+            }
+            if !items.is_empty() {
+                rows.push(demo::DemoRow {
+                    title: "Popular now".into(),
+                    wide: false,
+                    items,
+                });
+            }
+        }
+        rows
+    }
+
+    /// A result was opened: keep the search for "Recent searches".
+    pub(crate) fn remember_search(&self) {
+        let q = self.search.query.trim().to_string();
+        if q.chars().count() < 2 {
+            return;
+        }
+        let mut v = recent_searches();
+        v.retain(|x| *x != q);
+        v.insert(0, q);
+        v.truncate(8);
+        let p = recent_file();
+        if let Some(d) = p.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        let _ = std::fs::write(p, serde_json::to_vec(&v).unwrap_or_default());
+    }
+
+    /// "More like this": the titles on the Search page (title page closes), focus on them.
+    pub fn show_similar(
+        &mut self,
+        ui: &AppWindow,
+        name: &str,
+        r: Result<hub_protocol::Row, String>,
+    ) {
+        let row = match r {
+            Ok(row) if !row.items.is_empty() => row,
+            Ok(_) => return self.show_toast(ui, "Nothing similar found".into()),
+            Err(e) => return self.show_toast(ui, format!("More like this: {e}")),
+        };
+        let Some(t) = self.search_tab() else { return };
+        self.close_details(ui);
+        self.search.query.clear();
+        ui.set_s_query(SharedString::new());
+        ui.set_s_status(SharedString::new());
+        let mut rows = demo::rows_from(&hub_protocol::Tab {
+            name: "Search".into(),
+            rows: vec![row],
+        });
+        if let Some(r) = rows.first_mut() {
+            r.title = format!("Like “{name}”");
+        }
+        self.nav.tab = t;
+        self.load_tab(ui);
+        ui.set_page_index(t as i32);
+        self.search.keys = false;
+        self.nav.in_tabs = false;
+        self.set_search_rows(ui, rows);
+        self.search.keys = false;
+        self.nav.in_tabs = false;
+        self.nav.row = 0;
+        self.sync(ui);
+    }
+
+    /// A on a "Recent searches" tile: run it again.
+    pub(crate) fn search_again(&mut self, ui: &AppWindow, item: &demo::Item) {
+        self.search.query = item.title.clone();
+        self.query_changed(ui);
+    }
+
+    /// Fresh suggestions (Home data arrived / Search tab opened) when nothing is typed.
+    pub(crate) fn refresh_suggestions(&mut self, ui: &AppWindow) {
+        if self.search.query.is_empty() {
+            self.query_changed(ui);
+        }
+    }
+
     /// Snapshot mode: type `q` and search synchronously.
     pub fn search_type_sync(&mut self, ui: &AppWindow, base: &str, q: &str) {
         self.search.query = q.to_string();
@@ -298,7 +509,8 @@ impl App {
             Ok(p) => p,
             Err(e) => {
                 ui.set_launching(SharedString::new());
-                self.show_toast(ui, format!("YouTube: {e}"));
+                let what = if item.kind == "tv" { "TV" } else { "YouTube" };
+                self.show_toast(ui, format!("{what}: {e}"));
                 return;
             }
         };
@@ -317,6 +529,9 @@ impl App {
             "prefs": self.prefs.player(),
             "theme": crate::skin::player_colors(&self.skin),
             "subs": [],
+            // Live TV: the channels of the row it came from (Up / Down change channel).
+            "tv": self.tv_zap_list(&item),
+            "server": self.base.clone().unwrap_or_default(),
         });
         let _ = std::fs::remove_file(crate::details::PLAY_ERROR_FILE);
         let _ = std::fs::remove_file(crate::details::NEXT_FILE);
@@ -342,9 +557,30 @@ impl App {
                 "tab": self.nav.tab, "row": self.nav.row,
                 "col": self.nav.cols.get(self.nav.row).copied().unwrap_or(0),
                 "search": self.search.query,
+                "tv_group": self.tv_group,
             }),
         };
         let _ = std::fs::write(crate::details::RETURN_FILE, ret.to_string());
         self.launch(ui, "hub-player.service", &item.title);
+    }
+}
+
+#[cfg(test)]
+mod keyboard_tests {
+    use super::*;
+
+    #[test]
+    fn side_column_is_one_press_away() {
+        // "f" (row 0, last column) -> Delete; "a" (row 0, first column) wraps to Delete too.
+        assert_eq!(search_key_move(5, Action::Right), Ok(GRID + 1));
+        assert_eq!(search_key_move(0, Action::Left), Ok(GRID + 1));
+        // Row 3 ("s".."x") -> Space; row 5 (digits) -> Clear.
+        assert_eq!(search_key_move(3 * COLS + 5, Action::Right), Ok(GRID));
+        assert_eq!(search_key_move(5 * COLS, Action::Left), Ok(GRID + 2));
+        // Down the column, back to the letters, on to the results.
+        assert_eq!(search_key_move(GRID + 1, Action::Down), Ok(GRID));
+        assert_eq!(search_key_move(GRID, Action::Left), Ok(2 * COLS + 5));
+        assert_eq!(search_key_move(GRID, Action::Right), Err(Edge::Right));
+        assert_eq!(search_key_move(GRID + 1, Action::Up), Err(Edge::Up));
     }
 }

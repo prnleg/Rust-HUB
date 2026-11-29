@@ -20,6 +20,9 @@ use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use crate::nav::Action;
 use crate::{App, AppWindow, Msg, content, demo};
 
+/// The code a new phone types while pairing (written by hub-bt-speaker pair).
+const PASSKEY: &str = "/run/hub-bt-pair/passkey";
+
 /// One settings row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Id {
@@ -29,6 +32,8 @@ pub enum Id {
     MaxQuality,
     AutoNext,
     Skin,
+    TextSize,
+    ScreenRes,
     Saver,
     Dark,
     NowPlaying,
@@ -61,7 +66,7 @@ pub const CATS: [(&str, &[Id]); 6] = [
         "Playback",
         &[SubLang, SubSize, AudioLang, MaxQuality, AutoNext],
     ),
-    ("Screen", &[Skin, Saver, Dark]),
+    ("Screen", &[Skin, TextSize, ScreenRes, Saver, Dark]),
     (
         "Bluetooth",
         &[NowPlaying, Speaker, PairPhone, PairController, Controller],
@@ -92,6 +97,8 @@ fn label(id: Id) -> &'static str {
         MaxQuality => "Best stream quality",
         AutoNext => "Play next episode",
         Skin => "Skin",
+        TextSize => "Text size",
+        ScreenRes => "Screen resolution",
         Saver => "Screensaver",
         Dark => "Black screen",
         NowPlaying => "Now Playing",
@@ -134,12 +141,16 @@ fn hint(id: Id) -> &'static str {
         Skin => {
             "The look of Rust-HUB. Make your own: docs/skins.md (folder ~/.config/rust-hub/skins)."
         }
+        TextSize => "Bigger text for reading from the sofa (titles, descriptions, Settings).",
+        ScreenRes => {
+            "Too big or blurry? The TV was probably off at start: A reads it again and restarts."
+        }
         Saver => "Idle time before the slideshow starts.",
         Dark => "Idle time before the screen goes fully black.",
         NowPlaying => "What the phone plays, with controls. Also: Y on the tab bar.",
         Speaker => "Phones can play music on the TV (Bluetooth speaker). Uses ~8 MB while on.",
         PairPhone => {
-            "The TV is visible to phones for 2 minutes. Already paired phones just connect."
+            "Visible to phones for 2 minutes; a new phone types the code shown here. Paired phones just connect."
         }
         PairController => {
             "Hold the controller's pair button until it flashes fast, then press A here."
@@ -204,11 +215,15 @@ fn fact(id: Id) -> String {
         }
         .into(),
         PairPhone => match bt_status().as_str() {
-            "pairing" => "Visible for 2 min…",
-            "" => "—",
-            _ => "A to start",
-        }
-        .into(),
+            "pairing" => match sysinfo::read_trim(PASSKEY) {
+                Some(c) if c.len() == 6 => {
+                    format!("Code {} {} · type it on the phone", &c[..3], &c[3..])
+                }
+                _ => "Visible for 2 min…".into(),
+            },
+            "" => "—".into(),
+            _ => "A to start".into(),
+        },
         PairController => if run(
             "systemctl",
             &["is-active", "hub-bt-pair-controller.service"],
@@ -263,6 +278,10 @@ impl App {
                 .find(|(id, _)| *id == self.skin.id)
                 .map(|(_, n)| n)
                 .unwrap_or_else(|| self.skin.id.clone()),
+            TextSize => prefs::TEXT_SCALES[p.text_size.min(prefs::TEXT_SCALES.len() - 1)]
+                .0
+                .into(),
+            ScreenRes => crate::screen::describe(),
             Saver => format!("After {} min", p.saver_min),
             Dark => {
                 if p.dark_min == 0 {
@@ -462,6 +481,11 @@ impl App {
                 self.build_pages(ui);
                 self.sync(ui);
             }
+            TextSize => {
+                p.text_size = (p.text_size + 1) % prefs::TEXT_SCALES.len();
+                let scale = p.text_scale();
+                ui.global::<crate::Theme>().set_text_scale(scale);
+            }
             Saver => {
                 p.saver_min = next_in(&SAVER_MIN, p.saver_min);
                 if std::env::var("RUST_HUB_SAVER_SECS").is_err() {
@@ -537,6 +561,17 @@ impl App {
             SpeedTest => {
                 self.set.speed = Some("Testing…".into());
                 self.speed_test(ui);
+            }
+            ScreenRes => {
+                // Restarts Rust-HUB at the TV's mode; come back to this row.
+                self.save_return();
+                ui.set_launching("Reading the TV again…".into());
+                if let Err(e) =
+                    crate::system::systemctl(&["start", "--no-block", "hub-screen-rescan.service"])
+                {
+                    ui.set_launching("".into());
+                    ui.set_toast(e.into());
+                }
             }
             RestartHub => self.power(ui, demo::PowerAction::RestartHub, "Restart Rust-HUB"),
             Reboot => {
@@ -629,8 +664,27 @@ impl App {
             }
             let _ = weak.upgrade_in_event_loop(|ui| ui.invoke_inbox());
             if ok && args.iter().any(|a| a.starts_with("hub-bt-pair")) {
-                // The pairing window closes by itself: show that too.
-                std::thread::sleep(Duration::from_secs(122));
+                // Show the code a new phone must type (hub-bt-speaker writes it), and the end of
+                // the pairing window (it closes by itself).
+                let mut shown = None;
+                for _ in 0..122 {
+                    std::thread::sleep(Duration::from_secs(1));
+                    let code = sysinfo::read_trim(PASSKEY);
+                    if code != shown {
+                        if let Ok(mut q) = crate::INBOX.lock() {
+                            if let Some(c) = code.as_ref().filter(|c| c.len() == 6) {
+                                q.push(Msg::Toast(format!(
+                                    "Bluetooth code {} {}: type it on the phone",
+                                    &c[..3],
+                                    &c[3..]
+                                )));
+                            }
+                            q.push(Msg::SettingsChanged(true));
+                        }
+                        let _ = weak.upgrade_in_event_loop(|ui| ui.invoke_inbox());
+                        shown = code;
+                    }
+                }
                 if let Ok(mut q) = crate::INBOX.lock() {
                     q.push(Msg::SettingsChanged(true));
                 }

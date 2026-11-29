@@ -37,6 +37,9 @@ pub struct TranscodeQuery {
     /// Separate audio input (YouTube: video and audio are different streams).
     #[serde(default)]
     audio: String,
+    /// 1 = only join the inputs (already H.264 + AAC, e.g. a YouTube live): no re-encoding.
+    #[serde(default)]
+    copy: u8,
 }
 
 fn stremio_hostport() -> Vec<String> {
@@ -83,6 +86,12 @@ pub async fn transcode(State(st): State<Shared>, Query(q): Query<TranscodeQuery>
             "-reconnect_delay_max",
             "5",
         ])
+        // Live join: look at less data before starting (the streams are known H.264 + AAC).
+        .args(if q.copy == 1 {
+            &["-analyzeduration", "500000", "-probesize", "500000"][..]
+        } else {
+            &[][..]
+        })
         .args(["-i", &q.src]);
     if q.audio.is_empty() {
         cmd.args(["-map", "0:v:0", "-map", "0:a?"]);
@@ -97,8 +106,22 @@ pub async fn transcode(State(st): State<Shared>, Query(q): Query<TranscodeQuery>
                 "5",
             ])
             .args(["-protocol_whitelist", "http,https,tcp,tls,crypto"])
+            .args(if q.copy == 1 {
+                &["-analyzeduration", "500000", "-probesize", "500000"][..]
+            } else {
+                &[][..]
+            })
             .args(["-i", &q.audio])
             .args(["-map", "0:v:0", "-map", "1:a:0"]);
+    }
+    if q.copy == 1 {
+        // Remux only: copy both streams into one MPEG-TS (near-zero CPU).
+        cmd.args(["-sn", "-dn", "-c", "copy", "-f", "mpegts", "pipe:1"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .kill_on_drop(true);
+        return run(st, q, cmd, &start).await;
     }
     cmd.args(["-sn", "-dn", "-threads", THREADS, "-filter_threads", "2"])
         // The Pi decodes 1080p at 30 fps at most (1080p60 dropped ~90% of frames).
@@ -139,6 +162,11 @@ pub async fn transcode(State(st): State<Shared>, Query(q): Query<TranscodeQuery>
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .kill_on_drop(true);
+    run(st, q, cmd, &start).await
+}
+
+/// Start ffmpeg and stream its MPEG-TS output; one ffmpeg per player session.
+async fn run(st: Shared, q: TranscodeQuery, mut cmd: Command, start: &str) -> Response {
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {

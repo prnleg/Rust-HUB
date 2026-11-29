@@ -1,0 +1,23 @@
+[Unit]
+Description=Rust-HUB: back up game saves to hub-server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=@USER@
+Group=@USER@
+ExecStart=/opt/rust-hub/bin/hub-retro-backup
+Nice=15
+IOSchedulingClass=idle
+TimeoutStartSec=6min
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

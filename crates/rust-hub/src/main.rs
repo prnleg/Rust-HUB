@@ -9,16 +9,21 @@ mod demo;
 mod details;
 mod gamepad;
 mod games;
+mod help;
 mod nav;
 mod nowplaying;
+mod player;
 mod remote;
+mod retro;
 mod saver;
+mod screen;
 mod search;
 mod settings;
 mod skin;
 mod snapshot;
 mod status;
 mod system;
+mod tv;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -41,7 +46,12 @@ pub fn cfg() -> &'static hub_config::Config {
 }
 
 fn main() -> Result<(), slint::PlatformError> {
+    screen::auto_scale();
     let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // `rust-hub --player`: hub-player.service (prepares and becomes mpv).
+    if args.first().map(String::as_str) == Some("--player") {
+        player::run();
+    }
     // `rust-hub --config games.pc_host`: one config value for shell scripts.
     if args.first().map(String::as_str) == Some("--config") {
         match args.get(1).and_then(|k| cfg().get(k)) {
@@ -64,12 +74,17 @@ fn main() -> Result<(), slint::PlatformError> {
         (args.first().map(String::as_str) == Some("--snapshot")).then(snapshot::Snapshot::install);
     let base = content::server_url();
 
+    // Startup timing (journal): where the seconds before the first frame go.
+    let t0 = std::time::Instant::now();
+    let mark = move |what: &str| eprintln!("startup: {what} at {} ms", t0.elapsed().as_millis());
     let ui = AppWindow::new()?;
+    mark("window created");
     let prefs = settings::Prefs::load();
     let skin = skin::use_skin(&ui, &skin::current_id(&prefs.skin));
+    ui.global::<Theme>().set_text_scale(prefs.text_scale());
     let mut tabs = demo::tabs();
-    // No gaming PC configured: no Games tab.
-    if cfg().games.pc_host.is_empty() {
+    // No gaming PC and no emulators: no Games tab.
+    if cfg().games.pc_host.is_empty() && !retro::available() {
         tabs.retain(|t| t.name != "Games");
     }
     if !demo_only {
@@ -80,10 +95,11 @@ fn main() -> Result<(), slint::PlatformError> {
             }
         }
     }
+    mark("skin + tabs");
     let tab_names: Vec<SharedString> = tabs.iter().map(|t| t.name.into()).collect();
     ui.set_tabs(ModelRc::new(VecModel::from(tab_names)));
     ui.set_s_keys(search::keys_model());
-    ui.set_s_status("Type a movie or series name".into());
+    ui.set_s_status("Type a movie, series, channel or video".into());
 
     let cols = Rc::new(VecModel::<i32>::default());
     ui.set_cols(ModelRc::from(cols.clone()));
@@ -96,6 +112,13 @@ fn main() -> Result<(), slint::PlatformError> {
         tab_timer: Timer::default(),
         launch_timer: Timer::default(),
         tracks_timer: Timer::default(),
+        prefetch_timer: Timer::default(),
+        prefetched: Default::default(),
+        tv_hint_shown: false,
+        tv_guide: None,
+        tv_group: None,
+        tv_restore: None,
+        games_console: None,
         tracks: HashMap::new(),
         hero_timer: Timer::default(),
         pending_power: None,
@@ -143,6 +166,7 @@ fn main() -> Result<(), slint::PlatformError> {
         restore: None,
     }));
     app.borrow_mut().build_pages(&ui);
+    mark("pages built");
     app.borrow_mut().set_games(&ui, games::cached());
     app.borrow_mut().load_tab(&ui);
 
@@ -152,6 +176,15 @@ fn main() -> Result<(), slint::PlatformError> {
         ui.on_action(move |name| {
             if let (Some(ui), Some(action)) = (weak.upgrade(), Action::parse(&name)) {
                 app.borrow_mut().on_action(&ui, action);
+            }
+        });
+    }
+    {
+        let app = app.clone();
+        let weak = ui.as_weak();
+        ui.on_typed(move |text| {
+            if let Some(ui) = weak.upgrade() {
+                app.borrow_mut().typed(&ui, &text);
             }
         });
     }
@@ -174,7 +207,13 @@ fn main() -> Result<(), slint::PlatformError> {
                 Ok(h) => app.borrow_mut().set_home(&ui, &h),
                 Err(e) => eprintln!("hub-server: {e} (showing demo)"),
             }
+            // TV guide and the Games tab (retro consoles) arrive in the background normally.
+            if let Ok(t) = content::fetch_tv(&base) {
+                app.borrow_mut().set_tv(&ui, t);
+            }
         }
+        app.borrow_mut()
+            .set_games(&ui, vec!["Steam Big Picture".into(), "Desktop".into()]);
         app.borrow_mut().load_visible_sync(&ui, &base);
         snap.settle();
         for a in &args[2.min(args.len())..] {
@@ -278,6 +317,8 @@ fn main() -> Result<(), slint::PlatformError> {
                         a.settings_sync(&ui);
                     }
                     Msg::Facts(f) => a.on_facts(&ui, f),
+                    Msg::Tv(t) => a.set_tv(&ui, t),
+                    Msg::Similar(name, r) => a.show_similar(&ui, &name, r),
                     Msg::TracksDue(url) => a.on_tracks_due(&ui, url),
                     Msg::Tracks(url, r) => a.on_tracks(&ui, url, r),
                 }
@@ -323,9 +364,29 @@ fn main() -> Result<(), slint::PlatformError> {
         let back = details::take_return();
         // Up next flag is only valid together with the return file it belongs to.
         let _ = std::fs::remove_file(details::NEXT_FILE);
-        if let Some(r) = back {
+        if let Some(mut r) = back {
+            // Live TV: the player changed channel -> come back on that card.
+            if let Some(ix) = std::fs::read_to_string("/tmp/hub-tv-index")
+                .ok()
+                .and_then(|s| s.trim().parse::<usize>().ok())
+            {
+                r.col = ix;
+            }
+            let _ = std::fs::remove_file("/tmp/hub-tv-index");
             let mut a = app.borrow_mut();
             a.restore = Some((r.tab, r.row, r.col));
+            // TV: its rows arrive later (set_tv); reopen the same group and card then.
+            if a.tabs.get(r.tab).is_some_and(|t| t.name == "TV") {
+                a.tv_group = r.tv_group;
+                a.tv_restore = Some((r.row, r.col));
+            }
+            // Games: the console page that was open, then the same card at once.
+            if r.games_console.is_some() {
+                a.games_console = r.games_console.clone();
+                let apps = a.games.clone();
+                a.set_games(&ui, apps);
+            }
+            a.restore_local_now(&ui);
             if let Some(q) = &r.search {
                 a.search_restore(&ui, q);
             }
@@ -419,6 +480,33 @@ fn main() -> Result<(), slint::PlatformError> {
 
     // Phone remote (hub-remote → /tmp/rust-hub.sock)
     remote::spawn(ui.as_weak());
+
+    // Live TV tab: now / next change, so refresh every 5 min (hub-server caches the guide).
+    if !demo_only && snapshot.is_none() {
+        let weak = ui.as_weak();
+        let base = base.clone();
+        std::thread::Builder::new()
+            .name("tv".into())
+            .spawn(move || {
+                loop {
+                    let wait = match content::fetch_tv(&base) {
+                        Ok(t) => {
+                            if let Ok(mut q) = INBOX.lock() {
+                                q.push(Msg::Tv(t));
+                            }
+                            let _ = weak.upgrade_in_event_loop(|ui| ui.invoke_inbox());
+                            300
+                        }
+                        Err(e) => {
+                            eprintln!("tv: {e}");
+                            60
+                        }
+                    };
+                    std::thread::sleep(Duration::from_secs(wait));
+                }
+            })
+            .expect("spawn tv thread");
+    }
 
     // Bluetooth speaker: Now Playing (polls BlueZ; nothing happens while no phone is connected)
     {
@@ -541,5 +629,14 @@ fn main() -> Result<(), slint::PlatformError> {
         clock_timer.start(TimerMode::Repeated, std::time::Duration::from_secs(1), tick);
     }
 
+    mark("ready, starting the event loop");
+    {
+        let first = std::cell::Cell::new(true);
+        let _ = ui.window().set_rendering_notifier(move |state, _| {
+            if matches!(state, slint::RenderingState::AfterRendering) && first.replace(false) {
+                eprintln!("startup: first frame at {} ms", t0.elapsed().as_millis());
+            }
+        });
+    }
     ui.run()
 }

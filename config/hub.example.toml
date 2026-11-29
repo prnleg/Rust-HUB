@@ -43,3 +43,16 @@ cache_dir = "/var/lib/rust-hub/server"
 # Small devices: turn heavy features off even if ffmpeg / yt-dlp are installed.
 transcode = true
 youtube = true
+# Who may connect (on top of the key): IPs or ranges. Empty = anyone with the key.
+# allow = ["192.168.1.0/24"]
+# Live TV (TV tab). Pluto TV: free channels for this server's country.
+pluto_tv = true
+# Antenna / own channel lists (M3U), e.g. tvheadend with a USB tuner:
+# tv_playlists = ["http://192.0.2.10:9981/playlist/channels.m3u"]
+# Broadcasters' official 24/7 YouTube live streams ("Name=@handle"), shown on the "Open TV" row
+# while on the air. Example for Brazil:
+# tv_youtube = ["SBT=@SBT", "TV Globo=@TVGlobo", "GloboNews=@GloboNews", "g1=@g1globo", "ge=@getv",
+#               "Record=@SigaRecord", "Record News=@RecordNews", "Band Jornalismo=@bandjornalismo",
+#               "RedeTV!=@RedeTV", "TV Gazeta=@tvgazetaoficial", "TV Cultura=@tvcultura",
+#               "CNN Brasil=@CNNbrasil", "Jovem Pan News=@jovempannews", "TV Senado=@TVSenado"]
+# Each channel's Live tab is checked every 15 min; every live running there gets a card.

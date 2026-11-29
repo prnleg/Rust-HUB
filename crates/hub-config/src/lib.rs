@@ -54,12 +54,23 @@ pub struct Engine {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-#[derive(Default)]
 pub struct Games {
     /// Gaming PC running Sunshine (IP or name). Empty = no Games tab.
     pub pc_host: String,
     /// Wake-on-LAN MAC; empty = learned automatically while the PC is on.
     pub pc_mac: String,
+    /// Retro games (emulators): one folder per system inside (snes, nes, gba, psx, ...).
+    pub roms_dir: PathBuf,
+}
+
+impl Default for Games {
+    fn default() -> Self {
+        Self {
+            pc_host: String::new(),
+            pc_mac: String::new(),
+            roms_dir: "/var/lib/rust-hub/roms".into(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -99,6 +110,17 @@ pub struct HubServer {
     /// keeps the Wi-Fi / SD card free for the stream itself (Pi 3: ~20).
     pub engine_download_mbps: u32,
     pub engine_upload_mbps: u32,
+    /// Live TV: Pluto TV's free channels for this server's country (TV tab, Search).
+    pub pluto_tv: bool,
+    /// Live TV: M3U channel lists, e.g. tvheadend with an antenna tuner
+    /// ("http://<server>:9981/playlist/channels.m3u"). Trusted like add-ons: set by the owner.
+    pub tv_playlists: Vec<String>,
+    /// Live TV: broadcasters' official 24/7 YouTube live streams, "Name=@handle"
+    /// (e.g. "CNN Brasil=@CNNbrasil"); shown on the "Open TV" row while they're on the air.
+    pub tv_youtube: Vec<String>,
+    /// Who may connect: IPs or CIDR ranges (e.g. "192.168.1.0/24", "192.168.1.20"). Empty = anyone
+    /// who has the key. This machine (loopback) is always allowed.
+    pub allow: Vec<String>,
 }
 
 impl Default for Server {
@@ -145,6 +167,10 @@ impl Default for HubServer {
             youtube: true,
             engine_download_mbps: 0,
             engine_upload_mbps: 4,
+            pluto_tv: true,
+            tv_playlists: Vec::new(),
+            tv_youtube: Vec::new(),
+            allow: Vec::new(),
         }
     }
 }
@@ -199,6 +225,7 @@ impl Config {
             "engine.url" => self.engine.url.clone(),
             "games.pc_host" => self.games.pc_host.clone(),
             "games.pc_mac" => self.games.pc_mac.clone(),
+            "games.roms_dir" => self.games.roms_dir.display().to_string(),
             "ui.skin" => self.ui.skin.clone(),
             "ui.device_name" => self.ui.device_name.clone(),
             "remote.port" => self.remote.port.to_string(),

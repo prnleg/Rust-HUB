@@ -6,14 +6,18 @@
 HOME_UNIT=rust-hub.service
 if [ "$1" != "--force" ]; then
   # Another screen app is being started (e.g. Games chosen in the menu): don't fight it.
-  if systemctl list-jobs --no-legend 2>/dev/null | grep -qE '(rust-hub|moonlight|uxplay|hub-player)\.service +start'; then
+  if systemctl list-jobs --no-legend 2>/dev/null | grep -qE '(rust-hub|moonlight|uxplay|hub-player|retroarch)\.service +start'; then
     exit 0
   fi
-  for u in rust-hub.service moonlight.service uxplay.service hub-player.service; do
+  for u in rust-hub.service moonlight.service uxplay.service hub-player.service retroarch.service; do
     systemctl is-active --quiet "$u" && exit 0
   done
 fi
 # The text console shows for ~3 s while the menu starts: wipe it (old kernel messages) and hide
 # the cursor, so the hand-over is black. Runs as root (ExecStopPost=+).
 printf '\033[2J\033[H\033[?25l' > /dev/tty1 2>/dev/null
+# The menu needs ~3.5 s on a Pi 3 (GPU driver start + shader compile): show its card meanwhile,
+# drawn in parallel so the start isn't delayed.
+NAME=$(/opt/rust-hub/bin/rust-hub --config ui.device_name 2>/dev/null)
+/opt/rust-hub/bin/rust-hub --splash "${NAME:-Rust-HUB}" "" "" >/dev/null 2>&1 &
 exec systemctl start --no-block "$HOME_UNIT"

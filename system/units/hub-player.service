@@ -3,7 +3,7 @@ Description=Rust-HUB player (mpv)
 After=network-online.target sound.target rust-hub.service
 Wants=network-online.target
 # One screen owner at a time.
-Conflicts=getty@tty1.service rust-hub.service moonlight.service uxplay.service
+Conflicts=getty@tty1.service rust-hub.service moonlight.service uxplay.service retroarch.service
 
 [Service]
 User=@USER@
@@ -14,7 +14,8 @@ TTYPath=/dev/tty1
 StandardInput=tty
 StandardOutput=journal
 StandardError=journal
-ExecStart=/opt/rust-hub/bin/hub-player
+# The menu binary prepares the request and becomes mpv (crates/rust-hub/src/player.rs).
+ExecStart=/opt/rust-hub/bin/rust-hub --player
 ExecStopPost=+/opt/rust-hub/bin/hub-go-home
 TimeoutStopSec=5
 KillSignal=SIGTERM

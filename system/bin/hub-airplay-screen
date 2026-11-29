@@ -4,8 +4,15 @@
 T=/dev/tty1
 # Styled card (rust-hub --splash); the text version below is the fallback.
 NAME=$(/opt/rust-hub/bin/rust-hub --config ui.device_name 2>/dev/null)
+HINT="B or the Xbox button: back to the menu"
+# PIN (hub-airplay uses it when UxPlay supports it): asked once per new phone or Mac.
+PIN=$(cat /etc/rust-hub/airplay-pin 2>/dev/null)
+UX=/usr/bin/uxplay; [ -x /opt/rust-hub/bin/uxplay ] && UX=/opt/rust-hub/bin/uxplay
+case "$PIN" in
+  [0-9][0-9][0-9][0-9]) "$UX" -h 2>&1 | grep -q -- '-pin' && HINT="PIN for a new device: $PIN  ·  $HINT" ;;
+esac
 if /opt/rust-hub/bin/hub-splash "AirPlay · $NAME" "On your iPhone or Mac: Screen Mirroring → $NAME" \
-  "B or the Xbox button: back to the menu"; then
+  "$HINT"; then
   exit 0
 fi
 # Big bold console font (the default 8x16 is tiny at 1080p). Ignored if missing.
@@ -13,7 +20,7 @@ for f in /usr/share/consolefonts/Uni2-TerminusBold32x16.psf.gz /usr/share/consol
   [ -r "$f" ] && { setfont -C "$T" "$f" 2>/dev/null; break; }
 done
 read -r rows cols < <(stty size < "$T" 2>/dev/null || echo "45 160")
-lines=("AirPlay  -  $NAME" "" "" "On your iPhone or Mac:" "Screen Mirroring  ->  $NAME" "" "" "B or the Xbox button: back to the menu")
+lines=("AirPlay  -  $NAME" "" "" "On your iPhone or Mac:" "Screen Mirroring  ->  $NAME" "" "" "$HINT")
 top=$(( rows / 2 - ${#lines[@]} / 2 ))
 {
   printf '\033[?25l\033[2J'            # cursor off, clear

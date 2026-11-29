@@ -17,12 +17,16 @@ fn button_action(b: Button) -> Option<Action> {
         Button::DPadDown => Action::Down,
         Button::DPadLeft => Action::Left,
         Button::DPadRight => Action::Right,
-        Button::South => Action::Select,         // A
-        Button::East => Action::Back,            // B
-        Button::LeftTrigger => Action::PrevTab,  // LB
-        Button::RightTrigger => Action::NextTab, // RB
-        Button::Mode => Action::Home,            // Xbox button
-        Button::North => Action::Option,         // Y
+        Button::South => Action::Select,           // A
+        Button::East => Action::Back,              // B
+        Button::LeftTrigger => Action::PrevTab,    // LB
+        Button::RightTrigger => Action::NextTab,   // RB
+        Button::Mode => Action::Home,              // Xbox button
+        Button::North => Action::Option,           // Y
+        Button::West => Action::Erase,             // X
+        Button::Start => Action::Menu,             // Start / Menu
+        Button::LeftTrigger2 => Action::PageUp,    // LT
+        Button::RightTrigger2 => Action::PageDown, // RT
         _ => return None,
     })
 }

@@ -36,6 +36,10 @@ pub struct Return {
     /// Up next: (season index, episode index) of the following episode, when the player asked
     /// for it (NEXT_FILE present).
     pub next: Option<(usize, usize)>,
+    /// TV tab: the group that was open.
+    pub tv_group: Option<usize>,
+    /// Games tab: the console page that was open.
+    pub games_console: Option<String>,
 }
 
 /// Read and delete the return file (ignored if older than 12 h).
@@ -79,6 +83,14 @@ pub fn take_return() -> Option<Return> {
         focus: (n("season"), n("ep"), n("drow")),
         search,
         next,
+        tv_group: v
+            .get("tv_group")
+            .and_then(|x| x.as_u64())
+            .map(|x| x as usize),
+        games_console: v
+            .get("games_console")
+            .and_then(|x| x.as_str())
+            .map(str::to_string),
     })
 }
 
@@ -88,6 +100,7 @@ pub enum Btn {
     Choose,
     MyList,
     Trailer,
+    Similar,
 }
 
 pub struct Details {
@@ -110,7 +123,12 @@ pub struct Details {
     streams: Option<(String, hub_protocol::Streams)>,
     loading_streams: Option<String>,
     picker: bool,
+    /// Focused row in the picker (index into the current audio group).
     pick: usize,
+    /// Audio groups of `streams`: ("Portuguese (3)", option indices); [0] = all.
+    groups: Vec<(String, Vec<usize>)>,
+    /// Shown group (LB / RB).
+    filter: usize,
     play_when_ready: bool,
     /// From the watch history (Resume button).
     resume: Option<hub_protocol::Resume>,
@@ -156,6 +174,9 @@ impl Details {
         }
         if self.trailer().is_some() {
             b.push(Btn::Trailer);
+        }
+        if self.meta.as_ref().is_some_and(|m| !m.genres.is_empty()) {
+            b.push(Btn::Similar);
         }
         b
     }
@@ -220,6 +241,8 @@ impl App {
             loading_streams: None,
             picker: false,
             pick: 0,
+            groups: Vec::new(),
+            filter: 0,
             play_when_ready: false,
             resume: None,
         };
@@ -271,6 +294,7 @@ impl App {
                 Btn::MyList if in_list => "✓ My list".into(),
                 Btn::MyList => "+ My list".into(),
                 Btn::Trailer => "Trailer".into(),
+                Btn::Similar => "More like this".into(),
             })
             .collect();
         ui.set_d_buttons(ModelRc::new(VecModel::from(buttons)));
@@ -455,42 +479,11 @@ impl App {
                 return;
             }
         };
-        let lines: Vec<StreamLine> = st
-            .options
-            .iter()
-            .map(|o| {
-                let mut info = vec![o.size.clone()];
-                if o.seeders > 0 {
-                    info.push(format!("{} seeders", o.seeders));
-                }
-                if !o.languages.is_empty() {
-                    info.push(o.languages.clone());
-                }
-                info.push(o.source.clone());
-                StreamLine {
-                    quality: o.quality.as_str().into(),
-                    codec: if o.direct {
-                        "Direct".into()
-                    } else {
-                        format!("{} · converts", o.codec).into()
-                    },
-                    direct: o.direct,
-                    info: info
-                        .into_iter()
-                        .filter(|x| !x.is_empty())
-                        .collect::<Vec<_>>()
-                        .join(" · ")
-                        .into(),
-                    title: o.title.as_str().into(),
-                }
-            })
-            .collect();
-        ui.set_p_status(if lines.is_empty() {
+        ui.set_p_status(if st.options.is_empty() {
             "No streams found".into()
         } else {
             SharedString::new()
         });
-        ui.set_p_items(ModelRc::new(VecModel::from(lines)));
         // Settings → Best stream quality 720p: first direct 720p (or lower) source with seeders.
         let mut st = st;
         if self.prefs.max_quality == 720
@@ -503,10 +496,23 @@ impl App {
         {
             st.best = Some(i);
         }
+        // Settings → Audio: Portuguese: Play picks the best Portuguese-audio stream when there's
+        // one that can start (direct, a few seeders, within the quality setting).
+        if self.prefs.audio_lang == "por"
+            && let Some(i) = best_portuguese(&st.options, self.prefs.max_quality)
+        {
+            st.best = Some(i);
+        }
         let d = self.details.as_mut().expect("checked above");
+        d.groups = audio_groups(&st.options);
+        d.filter = 0;
         d.pick = st.best.unwrap_or(0);
         let best = st.best;
         d.streams = Some((id, st));
+        self.picker_model(ui);
+        let Some(d) = self.details.as_mut() else {
+            return;
+        };
         if std::mem::take(&mut d.play_when_ready) {
             match best {
                 Some(i) => self.play_option(ui, i),
@@ -540,7 +546,9 @@ impl App {
             st.options
                 .iter()
                 .enumerate()
+                // Same audio as the chosen one: a Portuguese pick never falls back to English.
                 .filter(|(j, b)| *j != i && b.direct && !b.transcode && b.url != o.url)
+                .filter(|(_, b)| same_audio(o, b))
                 .take(2)
                 .map(|(_, b)| serde_json::json!({"url": b.url, "label": format!("{} · {}", b.source, b.size)}))
                 .collect()
@@ -616,14 +624,29 @@ impl App {
             return;
         };
         if d.picker {
-            let n = d.streams.as_ref().map_or(0, |(_, s)| s.options.len());
+            let shown = d
+                .groups
+                .get(d.filter)
+                .map(|g| g.1.clone())
+                .unwrap_or_default();
+            let n = shown.len();
             match action {
                 Action::Up if d.pick > 0 => d.pick -= 1,
                 Action::Down if d.pick + 1 < n => d.pick += 1,
                 Action::Select if n > 0 => {
-                    let i = d.pick;
+                    let i = shown[d.pick.min(n - 1)];
                     self.play_option(ui, i);
                     return;
+                }
+                Action::PrevTab | Action::NextTab if d.groups.len() > 1 => {
+                    let g = d.groups.len();
+                    d.filter = if action == Action::NextTab {
+                        (d.filter + 1) % g
+                    } else {
+                        (d.filter + g - 1) % g
+                    };
+                    d.pick = 0;
+                    self.picker_model(ui);
                 }
                 Action::Back | Action::Left => {
                     d.picker = false;
@@ -709,6 +732,27 @@ impl App {
                     }
                     return;
                 }
+                (0, Some(Btn::Similar)) => {
+                    let genres = d
+                        .meta
+                        .as_ref()
+                        .map(|m| m.genres.join(","))
+                        .unwrap_or_default();
+                    let (kind, id, name) = (d.kind.clone(), d.id.clone(), d.name.clone());
+                    let Some(base) = self.base.clone() else {
+                        return;
+                    };
+                    self.show_toast(ui, "Finding similar titles…".into());
+                    let weak = ui.as_weak();
+                    std::thread::spawn(move || {
+                        let r = content::fetch_similar(&base, &kind, &id, &genres);
+                        if let Ok(mut q) = crate::INBOX.lock() {
+                            q.push(Msg::Similar(name, r));
+                        }
+                        let _ = weak.upgrade_in_event_loop(|ui| ui.invoke_inbox());
+                    });
+                    return;
+                }
                 (0, Some(Btn::MyList)) => {
                     let add = d.meta.as_ref().and_then(|m| m.in_library) != Some(true);
                     self.toggle_my_list(ui, add);
@@ -787,7 +831,8 @@ impl App {
     fn focused_stream_url(&self) -> Option<String> {
         let d = self.details.as_ref().filter(|d| d.picker)?;
         let (_, st) = d.streams.as_ref()?;
-        st.options.get(d.pick).map(|o| o.url.clone())
+        let i = *d.groups.get(d.filter)?.1.get(d.pick)?;
+        st.options.get(i).map(|o| o.url.clone())
     }
 
     /// Focus moved in the picker: show what's known, probe after ~1 s on the same stream.
@@ -849,5 +894,229 @@ impl App {
         });
         self.tracks.insert(url, label);
         self.tracks_focus(ui);
+    }
+}
+
+/// Audio languages of a stream from its tags ("Dual audio · EN · PT-BR" -> ["EN", "PT"]).
+fn audio_codes(o: &hub_protocol::StreamOption) -> Vec<String> {
+    let mut v: Vec<String> = o
+        .languages
+        .split(" · ")
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && *l != "Dual audio")
+        .map(|l| {
+            if l.starts_with("PT") {
+                "PT".into()
+            } else {
+                l.to_string()
+            }
+        })
+        .collect();
+    v.dedup();
+    v
+}
+
+/// Backups must have the same non-English audio (or, for an untagged / English pick, none).
+fn same_audio(a: &hub_protocol::StreamOption, b: &hub_protocol::StreamOption) -> bool {
+    let key = |o| {
+        let mut v: Vec<String> = audio_codes(o).into_iter().filter(|c| c != "EN").collect();
+        v.sort();
+        v
+    };
+    let (ka, kb) = (key(a), key(b));
+    if ka.is_empty() {
+        kb.is_empty()
+    } else {
+        ka.iter().all(|c| kb.contains(c))
+    }
+}
+
+/// Index of the Portuguese-audio stream Play should use: direct, ≥ 3 seeders (or a web link),
+/// not above the quality setting; most seeders wins, higher quality breaks ties.
+fn best_portuguese(options: &[hub_protocol::StreamOption], max_quality: u32) -> Option<usize> {
+    let rank = |q: &str| match q {
+        "4K" | "2160p" => 4,
+        "1080p" => 3,
+        "720p" => 2,
+        _ => 1,
+    };
+    let cap = if max_quality == 720 { 2 } else { 3 };
+    options
+        .iter()
+        .enumerate()
+        .filter(|(_, o)| audio_codes(o).iter().any(|c| c == "PT"))
+        .filter(|(_, o)| o.direct && !o.transcode && rank(&o.quality) <= cap)
+        // Web links (no torrent) report 0 seeders but start fine.
+        .filter(|(_, o)| {
+            o.seeders >= 3 || !o.url.contains(":11470/") && !o.url.contains("/engine/")
+        })
+        .max_by_key(|(_, o)| (o.seeders.min(50), rank(&o.quality)))
+        .map(|(i, _)| i)
+}
+
+fn language_name(code: &str) -> &str {
+    match code {
+        "PT" => "Portuguese",
+        "EN" => "English",
+        "ES" | "MX" => "Spanish",
+        "FR" => "French",
+        "IT" => "Italian",
+        "DE" => "German",
+        "RU" => "Russian",
+        "JP" => "Japanese",
+        "KR" => "Korean",
+        "IN" => "Hindi",
+        "PL" => "Polish",
+        other => other,
+    }
+}
+
+/// Picker groups: All, Portuguese first (the house language), then by count. Untagged
+/// releases are counted as English (the original audio of most catalog titles).
+fn audio_groups(options: &[hub_protocol::StreamOption]) -> Vec<(String, Vec<usize>)> {
+    let mut by: Vec<(String, Vec<usize>)> = Vec::new();
+    for (i, o) in options.iter().enumerate() {
+        let mut codes = audio_codes(o);
+        if codes.is_empty() {
+            codes.push("EN".into());
+        }
+        for c in codes {
+            match by.iter_mut().find(|(k, _)| *k == c) {
+                Some((_, v)) => v.push(i),
+                None => by.push((c, vec![i])),
+            }
+        }
+    }
+    by.sort_by_key(|(c, v)| (c != "PT", std::cmp::Reverse(v.len())));
+    let mut out = vec![(
+        format!("All ({})", options.len()),
+        (0..options.len()).collect(),
+    )];
+    if by.len() > 1 || by.first().is_some_and(|(c, _)| c != "EN") {
+        out.extend(
+            by.into_iter()
+                .map(|(c, v)| (format!("{} ({})", language_name(&c), v.len()), v)),
+        );
+    }
+    out
+}
+
+fn stream_line(o: &hub_protocol::StreamOption) -> StreamLine {
+    let mut info = vec![o.size.clone()];
+    if o.seeders > 0 {
+        info.push(format!("{} seeders", o.seeders));
+    }
+    if !o.languages.is_empty() {
+        info.push(o.languages.clone());
+    }
+    info.push(o.source.clone());
+    StreamLine {
+        quality: o.quality.as_str().into(),
+        codec: if o.direct {
+            "Direct".into()
+        } else {
+            format!("{} · converts", o.codec).into()
+        },
+        direct: o.direct,
+        info: info
+            .into_iter()
+            .filter(|x| !x.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ")
+            .into(),
+        title: o.title.as_str().into(),
+    }
+}
+
+impl Details {
+    pub fn picker_open(&self) -> bool {
+        self.picker
+    }
+}
+
+impl App {
+    /// Picker rows for the shown audio group + the group chips.
+    fn picker_model(&self, ui: &AppWindow) {
+        let Some(d) = &self.details else { return };
+        let Some((_, st)) = &d.streams else { return };
+        let shown = d
+            .groups
+            .get(d.filter)
+            .map(|g| g.1.as_slice())
+            .unwrap_or(&[]);
+        let lines: Vec<StreamLine> = shown
+            .iter()
+            .filter_map(|i| st.options.get(*i))
+            .map(stream_line)
+            .collect();
+        ui.set_p_items(ModelRc::new(VecModel::from(lines)));
+        let chips: Vec<SharedString> = if d.groups.len() > 1 {
+            d.groups.iter().map(|g| g.0.as_str().into()).collect()
+        } else {
+            Vec::new()
+        };
+        ui.set_p_filters(ModelRc::new(VecModel::from(chips)));
+        ui.set_p_filter(d.filter as i32);
+    }
+}
+
+#[cfg(test)]
+mod audio_tests {
+    use super::*;
+
+    fn opt(langs: &str) -> hub_protocol::StreamOption {
+        hub_protocol::StreamOption {
+            languages: langs.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn groups_put_portuguese_first() {
+        let o = [
+            opt("EN · RU"),
+            opt(""),
+            opt("Dual audio · EN · PT"),
+            opt("PT-BR"),
+        ];
+        let g = audio_groups(&o);
+        assert_eq!(g[0].0, "All (4)");
+        assert_eq!(g[1], ("Portuguese (2)".to_string(), vec![2, 3]));
+        assert_eq!(g[2], ("English (3)".to_string(), vec![0, 1, 2]));
+        assert_eq!(g[3].0, "Russian (1)");
+    }
+
+    #[test]
+    fn backups_keep_the_language() {
+        assert!(same_audio(&opt("Dual audio · EN · PT"), &opt("PT-BR")));
+        assert!(!same_audio(&opt("Dual audio · EN · PT"), &opt("EN · RU")));
+        assert!(same_audio(&opt(""), &opt("EN")));
+        assert!(!same_audio(&opt(""), &opt("PT")));
+    }
+
+    #[test]
+    fn play_prefers_portuguese() {
+        let mut a = opt("EN");
+        a.seeders = 90;
+        a.direct = true;
+        a.quality = "1080p".into();
+        a.url = "http://s:11470/a/0".into();
+        let mut b = opt("Dual audio · EN · PT");
+        b.seeders = 12;
+        b.direct = true;
+        b.quality = "1080p".into();
+        b.url = "http://s:11470/b/0".into();
+        let mut c = opt("PT-BR");
+        c.seeders = 1;
+        c.direct = true;
+        c.quality = "1080p".into();
+        c.url = "http://s:11470/c/0".into();
+        assert_eq!(best_portuguese(&[a.clone(), b, c.clone()], 1080), Some(1));
+        assert_eq!(best_portuguese(&[a, c], 1080), None); // 1 seeder: keep the normal pick
+    }
+
+    #[test]
+    fn untagged_only_has_no_groups() {
+        assert_eq!(audio_groups(&[opt(""), opt("EN")]).len(), 1);
     }
 }

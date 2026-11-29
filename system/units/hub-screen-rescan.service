@@ -1,0 +1,9 @@
+[Unit]
+Description=Rust-HUB: read the TV's screen modes again and restart the home screen
+
+[Service]
+Type=oneshot
+ExecStart=/opt/rust-hub/bin/hub-screen-rescan --restart
+NoNewPrivileges=yes
+PrivateNetwork=yes
+ProtectHome=yes

@@ -207,3 +207,25 @@ pub struct Progress {
     pub position: f64,
     pub duration: f64,
 }
+
+/// Live TV tab: big groups (Open TV, News, Sports, Cooking, ...) with their lists inside.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct TvGuide {
+    /// Channels played lately (may be empty).
+    pub recent: Row,
+    /// Channels marked with Y (may be empty).
+    #[serde(default)]
+    pub favorites: Row,
+    pub groups: Vec<TvGroup>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct TvGroup {
+    /// "Open TV", "Sports", ...
+    pub name: String,
+    /// Tile picture: what's on one of its channels (hub-server image path).
+    pub image: Option<String>,
+    pub channels: usize,
+    /// Lists inside the group (the source's categories), wide cards.
+    pub rows: Vec<Row>,
+}

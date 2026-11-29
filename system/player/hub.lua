@@ -26,6 +26,23 @@ local function read_request()
     return req
 end
 local request = read_request()
+-- Live TV: the list the channel came from ({channels = {{id, name, meta}}, index = 1-based}).
+local tv = request.tv and request.tv.channels and #request.tv.channels > 0 and request.tv or nil
+if tv then tv.meta = (tv.channels[tv.index] or {}).meta end
+-- Sleep timer: quit at this mp.get_time() (or at the end of the video: sleep_eof).
+local sleep_at, sleep_eof = nil, false
+-- hub-server wants its key; only its own links get it (never add-on / Pluto / YouTube hosts).
+mp.add_hook("on_load", 50, function()
+    local path = mp.get_property("path") or ""
+    local srv = request.server or ""
+    local own = srv ~= "" and path:sub(1, #srv + 1) == srv .. "/"
+    mp.set_property("file-local-options/http-header-fields", own and ("x-hub-key: " .. (mp.get_opt("hub-key") or "")) or "")
+end)
+
+local function sleep_label()
+    if sleep_eof then return "Sleep: at the end of this video" end
+    return string.format("Sleep in %d min", math.ceil((sleep_at - mp.get_time()) / 60))
+end
 
 -- YouTube queue (hub-remote): a JSON list of {id, title, channel, thumb}; {} if none.
 local function read_queue()
@@ -274,8 +291,16 @@ render = function()
     if paused then
         text(a, W / 2, 960, 8, 34, TEXT, "Paused", true)
     end
-    text(a, W / 2, 1040, 5, 26, DIM,
-        "A  Pause      ← →  10 s      LB RB  30 s      LT RT  5 min      X  Subtitles      Y  Audio      B  Back")
+    if tv then
+        text(a, x1, 820, 9, 30, DIM, string.format("Channel %d of %d", tv.index, #tv.channels))
+        if tv.meta and tv.meta ~= "" then text(a, x0, 880, 7, 30, DIM, tv.meta) end
+    end
+    if sleep_at then
+        text(a, W / 2, 1000, 5, 26, ACCENT, sleep_label())
+    end
+    text(a, W / 2, 1040, 5, 26, DIM, tv
+        and "A  Pause      ↑ ↓  Channel      Menu  Sleep timer      X  Subtitles      Y  Audio      B  Back"
+        or "A  Pause      ← →  10 s      LB RB  30 s      LT RT  5 min      Menu  Sleep      X  Subtitles      Y  Audio      B  Back")
 
     FADE = 1
 
@@ -298,7 +323,11 @@ local function poke(seconds)
     render()
 end
 
-mp.add_periodic_timer(0.25, render)
+mp.add_periodic_timer(0.25, function()
+    -- A drawing error must not stop the script (it also handles every button).
+    local ok, err = pcall(render)
+    if not ok then mp.msg.error("render: " .. tostring(err)) end
+end)
 
 -- ---------- loading: live torrent status, automatic backup sources ----------
 -- Add-on seeder counts are often stale (a "398 seeders" pack can have 1 real peer). While the
@@ -523,7 +552,7 @@ mp.register_event("end-file", function(e)
             return
         end
         -- YouTube queue from the phone remote (hub-remote mirrors it here).
-        local q = read_queue()
+        local q = sleep_eof and {} or read_queue()
         if q[1] then
             local more = #q - 1
             request.next = { label = q[1].title or "YouTube video",
@@ -656,6 +685,10 @@ local function reopen()
 end
 
 local function seek(n)
+    if tv then
+        mp.osd_message("Live TV", 1)
+        return
+    end
     if tc.on then
         -- Collect presses for 0.6 s, then reopen the stream once at the final time.
         local now = tc.pending or (tc.offset + mp.get_property_number("time-pos", 0))
@@ -681,6 +714,112 @@ mp.add_key_binding(nil, "fwd30", function() seek(30) end)
 mp.add_key_binding(nil, "back300", function() seek(-300) end)
 mp.add_key_binding(nil, "fwd300", function() seek(300) end)
 mp.add_key_binding(nil, "show", function() poke() end)
+
+-- Phone remote: seek to a position (seconds), through the same path as the buttons.
+mp.register_script_message("hub-seek-to", function(t)
+    local target = tonumber(t)
+    if not target then return end
+    seek(target - movie_pos())
+end)
+
+-- Phone remote "Now playing": real position (transcoded streams count from their offset).
+-- Plain finite numbers only (JSON has no NaN / infinity: format_json returns nil on them).
+local function num(x)
+    x = tonumber(x)
+    if not x or x ~= x or x == math.huge or x == -math.huge then return 0 end
+    return x
+end
+mp.add_periodic_timer(1, function()
+    -- Never let this kill the script (every button goes through it): errors are just skipped.
+    pcall(function()
+        local json = utils.format_json({
+            title = tostring(title or ""),
+            pos = num(movie_pos()),
+            dur = num(movie_dur()),
+            paused = mp.get_property_native("pause") == true,
+            live = tv ~= nil,
+        })
+        if not json then return end
+        local f = io.open("/tmp/hub-now.json.tmp", "w")
+        if not f then return end
+        f:write(json)
+        f:close()
+        os.rename("/tmp/hub-now.json.tmp", "/tmp/hub-now.json")
+    end)
+end)
+mp.register_event("shutdown", function() os.remove("/tmp/hub-now.json") end)
+
+-- Live TV: change channel. Asks hub-server for a fresh link and loads it in place.
+local zap_seq = 0
+local function zap(step)
+    local n = #tv.channels
+    tv.index = ((tv.index - 1 + step) % n) + 1
+    local ch = tv.channels[tv.index]
+    tv.meta = ch.meta
+    title = ch.name or "TV"
+    zap_seq = zap_seq + 1
+    local my = zap_seq
+    poke(6)
+    local f = io.open("/tmp/hub-tv-index", "w")
+    if f then f:write(tostring(tv.index - 1)) f:close() end
+    mp.command_native_async({
+        name = "subprocess", playback_only = false, capture_stdout = true,
+        args = { "curl", "-s", "-m", "30", "-H", "x-hub-key: " .. server_key,
+                 (request.server or "") .. "/api/tv/play/" .. ch.id },
+    }, function(_, res)
+        if my ~= zap_seq then return end   -- pressed again meanwhile
+        local p = res and res.stdout and utils.parse_json(res.stdout) or nil
+        local web = function(u) return type(u) == "string" and u:match("^https?://") and not u:match("%s") end
+        if not p or type(p.url) ~= "string" then
+            mp.osd_message("Can't open " .. (ch.name or "this channel") .. " right now", 3)
+            return
+        end
+        local url = p.url
+        if p.transcode and type(url) == "string" and url:sub(1, 1) == "/" then
+            -- hub-server joins a live's video + audio; same session id = the previous one stops.
+            url = (request.server or "") .. url .. "&s=" .. (request.session or "tv") .. "&t=0.0"
+        end
+        if not web(url) then
+            mp.osd_message("Can't open " .. (ch.name or "this channel") .. " right now", 3)
+            return
+        end
+        mp.set_property_native("options/audio-files", web(p.audio) and { p.audio } or {})
+        mp.set_property("force-media-title", ch.name or "TV")
+        mp.commandv("loadfile", url, "replace")
+    end)
+end
+mp.add_key_binding(nil, "up", function() if tv and not menu and not confirm then zap(-1) else poke() end end)
+mp.add_key_binding(nil, "down", function() if tv and not menu and not confirm then zap(1) else poke() end end)
+
+-- Menu button: sleep timer Off -> 30 -> 60 -> 90 min -> end of this video (not for live TV).
+local sleep_timer = nil
+mp.add_key_binding(nil, "sleep", function()
+    local steps = { 30, 60, 90 }
+    local cur = sleep_at and math.floor((sleep_at - mp.get_time()) / 60 + 0.5) or nil
+    local nxt
+    if sleep_eof then nxt = nil
+    elseif not sleep_at then nxt = 30
+    elseif cur and cur < 45 then nxt = 60
+    elseif cur and cur < 75 then nxt = 90
+    else nxt = (not tv and (mp.get_property_number("duration", 0) or 0) > 0) and "eof" or nil end
+    if sleep_timer then sleep_timer:kill() sleep_timer = nil end
+    sleep_at, sleep_eof = nil, false
+    if nxt == "eof" then
+        sleep_eof = true
+        request.next = nil            -- no Up next / queue after this one
+        mp.osd_message("Sleep: at the end of this video", 3)
+    elseif nxt then
+        sleep_at = mp.get_time() + nxt * 60
+        sleep_timer = mp.add_timeout(nxt * 60, function()
+            report(movie_pos(), true)
+            mp.command("quit")
+        end)
+        mp.osd_message(string.format("Sleep in %d min", nxt), 3)
+    else
+        mp.osd_message("Sleep timer off", 2)
+    end
+    poke(4)
+end)
 mp.add_key_binding(nil, "sub", function() open_menu("sub") end)
 
 -- B: ask before leaving. Inside the box: Left/Right choose, A confirms, B again = Exit.

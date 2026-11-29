@@ -431,3 +431,39 @@ pub fn percent(s: &str) -> String {
         })
         .collect()
 }
+
+/// "More like this": Cinemeta's top titles of the same genres (both genres first), without `id`.
+pub async fn similar(http: &reqwest::Client, kind: &str, id: &str, genres: &[String]) -> Row {
+    let kind = if kind == "series" { "series" } else { "movie" };
+    let lists = join_all(genres.iter().take(2).map(|g| {
+        let url = format!(
+            "https://v3-cinemeta.strem.io/catalog/{kind}/top/genre={}.json",
+            percent(g)
+        );
+        async move {
+            fetch_json::<CatalogResp>(http, &url)
+                .await
+                .map(|r| r.metas)
+                .unwrap_or_default()
+        }
+    }))
+    .await;
+    let in_all = |mid: &str| lists.iter().all(|l| l.iter().any(|m| m.id == mid));
+    let mut items: Vec<(bool, Item)> = Vec::new();
+    for m in lists.iter().flatten() {
+        if m.id == id || m.name.is_empty() || items.iter().any(|(_, i)| i.id == m.id) {
+            continue;
+        }
+        items.push((in_all(&m.id), to_item(m.clone())));
+    }
+    items.sort_by_key(|(both, i)| (!both, i.poster.is_none()));
+    Row {
+        title: "More like this".into(),
+        wide: false,
+        items: items
+            .into_iter()
+            .map(|(_, i)| i)
+            .take(ITEMS_PER_ROW)
+            .collect(),
+    }
+}

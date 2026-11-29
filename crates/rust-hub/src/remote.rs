@@ -1,5 +1,5 @@
 //! Commands from the phone remote (`hub-remote`, port 8080) on a local socket, one line each:
-//! `key <action>`, `text <search>`, `youtube <video id> [title]`.
+//! `key <action>`, `text <search>`, `youtube <video id> [title]`, `toast <message>`.
 
 use std::io::{BufRead, BufReader};
 use std::os::unix::net::UnixListener;
@@ -40,6 +40,13 @@ impl App {
                 }
             }
             "text" => self.remote_search(ui, arg.trim()),
+            // From hub-home-button (e.g. "phone connected, controller disconnected").
+            "toast" => {
+                let t: String = arg.trim().chars().take(160).collect();
+                if !t.is_empty() {
+                    self.show_toast(ui, t);
+                }
+            }
             "youtube" => {
                 if self.saver.active {
                     self.wake(ui);

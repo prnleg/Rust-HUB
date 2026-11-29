@@ -12,8 +12,18 @@ pub enum Action {
     PrevTab,
     NextTab,
     Home,
-    /// Y: secondary action on the focused card (remove from Continue watching).
+    /// Y: secondary action on the focused card (remove from Continue watching); space on the
+    /// search keyboard.
     Option,
+    /// X: delete a letter on the search keyboard.
+    Erase,
+    /// Start / Menu: from the search keyboard to the results.
+    Menu,
+    /// LT / RT: jump several rows up / down (long pages: TV categories).
+    PageUp,
+    PageDown,
+    /// View: what the buttons do on this screen.
+    Help,
 }
 
 impl Action {
@@ -29,6 +39,11 @@ impl Action {
             "next-tab" => Self::NextTab,
             "home" => Self::Home,
             "option" => Self::Option,
+            "erase" => Self::Erase,
+            "menu" => Self::Menu,
+            "page-up" => Self::PageUp,
+            "page-down" => Self::PageDown,
+            "help" => Self::Help,
             _ => return None,
         })
     }
@@ -45,9 +60,17 @@ impl Action {
             Self::NextTab => "next-tab",
             Self::Home => "home",
             Self::Option => "option",
+            Self::Erase => "erase",
+            Self::Menu => "menu",
+            Self::PageUp => "page-up",
+            Self::PageDown => "page-down",
+            Self::Help => "help",
         }
     }
 }
+
+/// Rows jumped by LT / RT.
+const PAGE: usize = 4;
 
 /// What happened after an action.
 #[derive(Debug, PartialEq, Eq)]
@@ -110,6 +133,24 @@ impl Nav {
                     self.switch_tab(Some(0)).or_moved()
                 }
             }
+            Action::PageUp | Action::PageDown if !self.in_tabs && !self.row_lens.is_empty() => {
+                let last = self.row_lens.len() - 1;
+                let to = if action == Action::PageUp {
+                    self.row.saturating_sub(PAGE)
+                } else {
+                    (self.row + PAGE).min(last)
+                };
+                if to == self.row {
+                    Outcome::None
+                } else {
+                    self.row = to;
+                    Outcome::Moved
+                }
+            }
+            Action::PageDown if self.in_tabs && !self.row_lens.is_empty() => {
+                self.in_tabs = false;
+                Outcome::Moved
+            }
             _ if self.in_tabs => self.apply_tabs(action),
             _ => self.apply_rows(action),
         }
@@ -139,8 +180,14 @@ impl Nav {
     }
 
     fn apply_rows(&mut self, action: Action) -> Outcome {
-        let len = self.row_lens[self.row];
-        let col = &mut self.cols[self.row];
+        let Some(&len) = self.row_lens.get(self.row) else {
+            self.in_tabs = true; // nothing below the tab bar
+            return Outcome::Moved;
+        };
+        let Some(col) = self.cols.get_mut(self.row) else {
+            self.in_tabs = true;
+            return Outcome::Moved;
+        };
         match action {
             Action::Left if *col > 0 => {
                 *col -= 1;

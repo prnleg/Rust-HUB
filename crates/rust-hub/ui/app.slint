@@ -59,6 +59,8 @@ export struct Page {
 // skin.toml at start and when the skin changes (skin.rs); these are the "default" skin's values.
 // Docs: docs/skins.md.
 export global Theme {
+    // Settings → Screen → Text size: every text is multiplied by this (1.0 / 1.12 / 1.25).
+    in-out property <float> text-scale: 1.0;
     // colours
     in-out property <color> bg: #0E0F12;
     in-out property <color> surface: #1A1C21;
@@ -120,7 +122,7 @@ component CardView inherits Rectangle {
             width: parent.width - 20px;
             text: root.card.title;
             color: Theme.text;
-            font-size: 15px;
+            font-size: 15px * Theme.text-scale;
             font-weight: 600;
             wrap: word-wrap;
             overflow: elide;
@@ -166,7 +168,7 @@ component RowView inherits Rectangle {
         y: 0px;
         text: root.data.title;
         color: root.active ? Theme.text : Theme.text-dim;
-        font-size: 20px;
+        font-size: 20px * Theme.text-scale;
         font-weight: 600;
     }
 
@@ -189,12 +191,16 @@ component Keyboard inherits Rectangle {
     in property <[string]> keys;
     in property <int> key: -1;
     in property <int> grid: 36;
+    // Special keys as a column on the right (search: Delete, Space, Clear) instead of a row below.
+    in property <bool> side;
     for k[ki] in root.keys: Rectangle {
         property <bool> focused: ki == root.key;
-        x: (ki < root.grid ? Math.mod(ki, 6) : (ki - root.grid) * 2) * 62px;
-        y: (ki < root.grid ? Math.floor(ki / 6) : root.grid / 6) * 62px;
-        width: ki < root.grid ? 56px : 118px;
-        height: 56px;
+        // Side column slot: Delete (grid+1) on top, Space (grid) middle, Clear (grid+2) bottom.
+        property <int> slot: ki == root.grid + 1 ? 0 : (ki == root.grid ? 1 : 2);
+        x: ki < root.grid ? Math.mod(ki, 6) * 62px : (root.side ? 6 * 62px : (ki - root.grid) * 2 * 62px);
+        y: ki < root.grid ? Math.floor(ki / 6) * 62px : (root.side ? self.slot * 2 * 62px : root.grid / 6 * 62px);
+        width: ki < root.grid ? 56px : (root.side ? 80px : 118px);
+        height: ki >= root.grid && root.side ? 118px : 56px;
         border-radius: 10px * Theme.roundness;
         background: self.focused ? Theme.focus : Theme.surface;
         animate background { duration: 90ms; }
@@ -222,7 +228,7 @@ component TabItem inherits Rectangle {
         Text {
             vertical-alignment: center;
             text: root.label;
-            font-size: 19px;
+            font-size: 19px * Theme.text-scale;
             // Same weight for every tab: a bold selected tab changes width and shifts its neighbours.
             font-weight: 600;
             color: root.focused ? Theme.focus-text : (root.selected ? Theme.text : Theme.text-dim);
@@ -301,6 +307,10 @@ export component AppWindow inherits Window {
 
     // Phone remote pairing code (Settings → System → Phone remote)
     in-out property <bool> qr-open;
+    // Help (View button): what each button does here. Rows reuse SettingRow (label = button).
+    in property <bool> help-open;
+    in property <string> help-title;
+    in property <[SettingRow]> help-rows;
     in property <image> qr-image;
     in property <string> qr-url;
 
@@ -332,6 +342,9 @@ export component AppWindow inherits Window {
     in property <bool> p-open;
     in property <[StreamLine]> p-items;
     in property <int> p-index;
+    // Audio groups ("All (40)", "Portuguese (3)", ...), LB / RB; empty = no chips.
+    in property <[string]> p-filters;
+    in property <int> p-filter;
     in property <string> p-status;
     // Audio / subtitle tracks of the focused stream ("" = unknown yet).
     in property <string> p-tracks;
@@ -358,6 +371,9 @@ export component AppWindow inherits Window {
     in-out property <bool> saver-dark;
 
     callback action(string);
+    // Text from a real keyboard while the search keyboard is shown (s-typing).
+    callback typed(string);
+    in property <bool> s-typing;
     // Content plumbing (Rust -> Rust through the UI thread)
     callback poster-loaded(string, image, int, int, int);
     callback hero-loaded(string, image);
@@ -384,12 +400,18 @@ export component AppWindow inherits Window {
             if (event.text == Key.DownArrow) { root.action("down"); return accept; }
             if (event.text == Key.LeftArrow) { root.action("left"); return accept; }
             if (event.text == Key.RightArrow) { root.action("right"); return accept; }
+            if (root.s-typing && event.text == " ") { root.typed(" "); return accept; }
             if (event.text == Key.Return || event.text == " ") { root.action("select"); return accept; }
+            if (root.s-typing && event.text == Key.Backspace) { root.action("erase"); return accept; }
             if (event.text == Key.Escape || event.text == Key.Backspace) { root.action("back"); return accept; }
+            // Search: letters from a USB / Bluetooth keyboard type straight in (the Rust side keeps
+            // only letters, digits and a few signs, so special keys don't get through).
+            if (root.s-typing && event.text != " " && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta) { root.typed(event.text); return accept; }
             if (event.text == "[" || event.text == "q") { root.action("prev-tab"); return accept; }
             if (event.text == "]" || event.text == "e") { root.action("next-tab"); return accept; }
             if (event.text == "h") { root.action("home"); return accept; }
             if (event.text == "y") { root.action("option"); return accept; }
+            if (event.text == "?") { root.action("help"); return accept; }
             reject
         }
     }
@@ -404,7 +426,7 @@ export component AppWindow inherits Window {
             y: 330px;
             text: root.media-status;
             color: Theme.text-dim;
-            font-size: 22px;
+            font-size: 22px * Theme.text-scale;
         }
 
         if page.kind == 0: Rectangle {
@@ -430,7 +452,7 @@ export component AppWindow inherits Window {
                     width: 700px;
                     text: root.hero.title;
                     color: Theme.text;
-                    font-size: 40px;
+                    font-size: 40px * Theme.text-scale;
                     font-weight: 700;
                     overflow: elide;
                 }
@@ -439,14 +461,14 @@ export component AppWindow inherits Window {
                     y: 150px;
                     text: root.hero.meta;
                     color: Theme.text-dim;
-                    font-size: 18px;
+                    font-size: 18px * Theme.text-scale;
                 }
                 if pi == root.page-index && !root.in-tabs && root.card-hint != "": Text {
                     x: Theme.margin;
                     y: 268px;
                     text: root.card-hint;
                     color: Theme.text-dim;
-                    font-size: 15px;
+                    font-size: 15px * Theme.text-scale;
                 }
                 Text {
                     x: Theme.margin;
@@ -455,7 +477,7 @@ export component AppWindow inherits Window {
                     height: 84px;
                     text: root.hero.synopsis;
                     color: Theme.text;
-                    font-size: 19px;
+                    font-size: 19px * Theme.text-scale;
                     wrap: word-wrap;
                     overflow: elide;
                 }
@@ -487,7 +509,7 @@ export component AppWindow inherits Window {
             Rectangle {
                 x: Theme.margin;
                 y: 96px;
-                width: 6 * 62px - 6px;
+                width: 6 * 62px + 80px;
                 height: 52px;
                 border-radius: 10px * Theme.roundness;
                 background: Theme.surface;
@@ -496,7 +518,7 @@ export component AppWindow inherits Window {
                     width: parent.width - 32px;
                     text: root.s-query == "" ? @tr("Search") : root.s-query + "▏";
                     color: root.s-query == "" ? Theme.text-dim : Theme.text;
-                    font-size: 22px;
+                    font-size: 22px * Theme.text-scale;
                     vertical-alignment: center;
                     overflow: elide;
                 }
@@ -507,25 +529,34 @@ export component AppWindow inherits Window {
                 keys: root.s-keys;
                 key: pi == root.page-index ? root.s-key : -1;
                 grid: 36;
+                side: true;
+            }
+            // Controller shortcuts
+            if pi == root.page-index && root.s-key >= 0: Text {
+                x: Theme.margin;
+                y: 168px + 6 * 62px + 6px;
+                text: @tr("X  delete     Y  space     Start  results");
+                color: Theme.text-dim;
+                font-size: 15px * Theme.text-scale;
             }
             // Status: in the results area while it's empty, else small inside the search box.
             if page.rows.length == 0: Text {
-                x: Theme.margin + 6 * 62px + 34px;
+                x: Theme.margin + 6 * 62px + 120px;
                 y: 108px;
                 text: root.s-status;
                 color: Theme.text-dim;
-                font-size: 22px;
+                font-size: 22px * Theme.text-scale;
             }
             if page.rows.length > 0 && root.s-status != "": Text {
-                x: Theme.margin + 6 * 62px - 6px - self.width - 14px;
+                x: Theme.margin + 6 * 62px + 80px - self.width - 14px;
                 y: 96px + (52px - self.height) / 2;
                 text: root.s-status;
                 color: Theme.text-dim;
-                font-size: 15px;
+                font-size: 15px * Theme.text-scale;
             }
             // Plain (square) clip: cards scrolled left must not cover the keyboard.
             Rectangle {
-                x: Theme.margin + 6 * 62px + 26px;
+                x: Theme.margin + 6 * 62px + 112px;
                 y: 92px;
                 width: parent.width - self.x;
                 height: parent.height - self.y;
@@ -548,12 +579,12 @@ export component AppWindow inherits Window {
             if pi == root.page-index && root.s-key < 0 && !root.in-tabs && page.rows.length > 0: VerticalLayout {
                 x: Theme.margin;
                 y: 618px;
-                width: 6 * 62px - 6px;
+                width: 6 * 62px + 80px;
                 spacing: 4px;
                 Text {
                     text: root.hero.title;
                     color: Theme.text;
-                    font-size: 19px;
+                    font-size: 19px * Theme.text-scale;
                     font-weight: 600;
                     wrap: word-wrap;
                     max-height: 50px;
@@ -562,7 +593,7 @@ export component AppWindow inherits Window {
                 Text {
                     text: root.hero.meta;
                     color: Theme.text-dim;
-                    font-size: 15px;
+                    font-size: 15px * Theme.text-scale;
                     overflow: elide;
                 }
             }
@@ -585,7 +616,7 @@ export component AppWindow inherits Window {
                     x: 18px;
                     text: c;
                     color: parent.focused ? Theme.focus-text : (parent.selected ? Theme.text : Theme.text-dim);
-                    font-size: 20px;
+                    font-size: 20px * Theme.text-scale;
                     font-weight: parent.selected ? 600 : 400;
                     vertical-alignment: center;
                 }
@@ -604,7 +635,7 @@ export component AppWindow inherits Window {
                     x: 20px;
                     text: r.label;
                     color: parent.focused ? Theme.focus-text : Theme.text;
-                    font-size: 19px;
+                    font-size: 19px * Theme.text-scale;
                     font-weight: 600;
                     vertical-alignment: center;
                 }
@@ -613,7 +644,7 @@ export component AppWindow inherits Window {
                     width: parent.width - self.x - 20px;
                     text: r.value;
                     color: parent.focused ? #3A3D44 : Theme.text-dim;
-                    font-size: 17px;
+                    font-size: 17px * Theme.text-scale;
                     horizontal-alignment: right;
                     vertical-alignment: center;
                     overflow: elide;
@@ -625,7 +656,7 @@ export component AppWindow inherits Window {
                 width: parent.width - self.x - Theme.margin;
                 text: parent.here ? root.set-hint : "";
                 color: Theme.text-dim;
-                font-size: 16px;
+                font-size: 16px * Theme.text-scale;
                 wrap: word-wrap;
             }
         }
@@ -648,21 +679,21 @@ export component AppWindow inherits Window {
                         Text {
                             text: page.title;
                             color: Theme.text;
-                            font-size: 40px;
+                            font-size: 40px * Theme.text-scale;
                             font-weight: 700;
                             horizontal-alignment: center;
                         }
                         Text {
                             text: page.text;
                             color: Theme.text-dim;
-                            font-size: 19px;
+                            font-size: 19px * Theme.text-scale;
                             wrap: word-wrap;
                             horizontal-alignment: center;
                         }
                         Text {
                             text: root.in-tabs ? @tr("Press Down, then A to open") : @tr("Press A to open");
                             color: Theme.accent;
-                            font-size: 18px;
+                            font-size: 18px * Theme.text-scale;
                             horizontal-alignment: center;
                         }
                     }
@@ -675,7 +706,7 @@ export component AppWindow inherits Window {
                 y: 150px;
                 text: page.title;
                 color: Theme.text;
-                font-size: 40px;
+                font-size: 40px * Theme.text-scale;
                 font-weight: 700;
             }
             HorizontalLayout {
@@ -692,7 +723,7 @@ export component AppWindow inherits Window {
                     animate background { duration: 140ms; }
                     Text {
                         text: b;
-                        font-size: 22px;
+                        font-size: 22px * Theme.text-scale;
                         font-weight: 600;
                         color: parent.focused ? Theme.focus-text : Theme.text;
                         animate color { duration: 140ms; }
@@ -704,7 +735,7 @@ export component AppWindow inherits Window {
                 y: 390px;
                 text: @tr("Restart and shut down ask for a second press of A.");
                 color: Theme.text-dim;
-                font-size: 18px;
+                font-size: 18px * Theme.text-scale;
             }
         }
     }
@@ -749,7 +780,7 @@ export component AppWindow inherits Window {
             if root.low-power: Text {
                 text: @tr("Low power");
                 color: #FFC24B;
-                font-size: 16px;
+                font-size: 16px * Theme.text-scale;
                 vertical-alignment: center;
             }
             if root.bt-device != "": HorizontalLayout {
@@ -764,7 +795,7 @@ export component AppWindow inherits Window {
                 Text {
                     text: root.bt-device;
                     color: Theme.text;
-                    font-size: 16px;
+                    font-size: 16px * Theme.text-scale;
                     vertical-alignment: center;
                     overflow: elide;
                     max-width: 220px;
@@ -785,7 +816,7 @@ export component AppWindow inherits Window {
                 Text {
                     text: item.label;
                     color: Theme.text-dim;
-                    font-size: 16px;
+                    font-size: 16px * Theme.text-scale;
                     vertical-alignment: center;
                 }
             }
@@ -795,7 +826,7 @@ export component AppWindow inherits Window {
             y: 31px;
             text: root.weather;
             color: Theme.text-dim;
-            font-size: 20px;
+            font-size: 20px * Theme.text-scale;
             font-weight: 600;
         }
         clock := Text {
@@ -803,7 +834,7 @@ export component AppWindow inherits Window {
             y: 30px;
             text: root.clock;
             color: Theme.text;
-            font-size: 22px;
+            font-size: 22px * Theme.text-scale;
             font-weight: 600;
         }
     }
@@ -831,7 +862,7 @@ export component AppWindow inherits Window {
             width: 760px;
             text: root.d-title;
             color: Theme.text;
-            font-size: 44px;
+            font-size: 44px * Theme.text-scale;
             font-weight: 700;
             overflow: elide;
         }
@@ -841,7 +872,7 @@ export component AppWindow inherits Window {
             width: 900px;
             text: root.d-meta;
             color: Theme.text-dim;
-            font-size: 18px;
+            font-size: 18px * Theme.text-scale;
             overflow: elide;
         }
         Text {
@@ -851,7 +882,7 @@ export component AppWindow inherits Window {
             height: 90px;
             text: root.d-text;
             color: Theme.text;
-            font-size: 19px;
+            font-size: 19px * Theme.text-scale;
             wrap: word-wrap;
             overflow: elide;
         }
@@ -874,7 +905,7 @@ export component AppWindow inherits Window {
                     Text {
                         vertical-alignment: center;
                         text: (i == 0 ? "▶  " : "") + b;
-                        font-size: 20px;
+                        font-size: 20px * Theme.text-scale;
                         font-weight: 600;
                         color: btn.focused ? Theme.focus-text : Theme.text;
                     }
@@ -901,7 +932,7 @@ export component AppWindow inherits Window {
                     Text {
                         vertical-alignment: center;
                         text: sn;
-                        font-size: 18px;
+                        font-size: 18px * Theme.text-scale;
                         font-weight: 600;
                         color: pill.focused ? Theme.focus-text : (pill.current ? Theme.text : Theme.text-dim);
                     }
@@ -933,7 +964,7 @@ export component AppWindow inherits Window {
                         Text {
                             text: e.title;
                             color: Theme.text;
-                            font-size: 17px;
+                            font-size: 17px * Theme.text-scale;
                             font-weight: 600;
                             wrap: word-wrap;
                             overflow: elide;
@@ -941,7 +972,7 @@ export component AppWindow inherits Window {
                         Text {
                             text: e.sub;
                             color: Theme.text-dim;
-                            font-size: 15px;
+                            font-size: 15px * Theme.text-scale;
                         }
                     }
                 }
@@ -951,9 +982,9 @@ export component AppWindow inherits Window {
         Text {
             x: Theme.margin;
             y: parent.height - 44px;
-            text: root.p-open ? @tr("A  Play this stream     B  Back") : @tr("A  Select     B  Back");
+            text: root.p-open ? (root.p-filters.length > 0 ? @tr("A  Play this stream     LB / RB  Audio     B  Back") : @tr("A  Play this stream     B  Back")) : @tr("A  Select     B  Back");
             color: Theme.text-dim;
-            font-size: 16px;
+            font-size: 16px * Theme.text-scale;
         }
 
         // ---- stream picker (right panel) ----
@@ -971,15 +1002,35 @@ export component AppWindow inherits Window {
                 y: 32px;
                 text: @tr("Choose a stream");
                 color: Theme.text;
-                font-size: 28px;
+                font-size: 28px * Theme.text-scale;
                 font-weight: 700;
+            }
+            // Audio chips
+            HorizontalLayout {
+                x: 32px;
+                y: 78px;
+                height: 30px;
+                width: parent.width - 64px;
+                spacing: 8px;
+                alignment: start;
+                for f[i] in root.p-filters: Rectangle {
+                    width: chip-text.preferred-width + 22px;
+                    border-radius: 15px * Theme.roundness;
+                    background: root.p-filter == i ? Theme.focus : #2A2D35;
+                    chip-text := Text {
+                        text: f;
+                        color: root.p-filter == i ? Theme.focus-text : Theme.text;
+                        font-size: 14px * Theme.text-scale;
+                        font-weight: 600;
+                    }
+                }
             }
             Text {
                 x: 32px;
-                y: 120px;
+                y: 140px;
                 text: root.p-status;
                 color: Theme.text-dim;
-                font-size: 20px;
+                font-size: 20px * Theme.text-scale;
             }
             // Tracks of the focused stream
             Text {
@@ -989,14 +1040,14 @@ export component AppWindow inherits Window {
                 height: 48px;
                 text: root.p-tracks;
                 color: Theme.text;
-                font-size: 16px;
+                font-size: 16px * Theme.text-scale;
                 wrap: word-wrap;
                 overflow: elide;
                 vertical-alignment: center;
             }
             Rectangle {
-                y: 90px;
-                height: parent.height - 160px;
+                y: root.p-filters.length > 0 ? 118px : 90px;
+                height: parent.height - self.y - 70px;
                 clip: true;
                 Rectangle {
                     y: -max(0, root.p-index - 4) * 76px;
@@ -1022,7 +1073,7 @@ export component AppWindow inherits Window {
                             Text {
                                 text: l.quality;
                                 color: Theme.text;
-                                font-size: 14px;
+                                font-size: 14px * Theme.text-scale;
                                 font-weight: 700;
                             }
                         }
@@ -1037,7 +1088,7 @@ export component AppWindow inherits Window {
                             codec-text := Text {
                                 text: l.codec;
                                 color: l.direct ? #3DDC84 : #FFC24B;
-                                font-size: 14px;
+                                font-size: 14px * Theme.text-scale;
                                 font-weight: 600;
                             }
                         }
@@ -1047,7 +1098,7 @@ export component AppWindow inherits Window {
                             width: parent.width - self.x - 14px;
                             text: l.info;
                             color: Theme.text;
-                            font-size: 15px;
+                            font-size: 15px * Theme.text-scale;
                             overflow: elide;
                         }
                         Text {
@@ -1056,7 +1107,7 @@ export component AppWindow inherits Window {
                             width: parent.width - 28px;
                             text: l.title;
                             color: Theme.text-dim;
-                            font-size: 14px;
+                            font-size: 14px * Theme.text-scale;
                             overflow: elide;
                         }
                     }
@@ -1101,7 +1152,7 @@ export component AppWindow inherits Window {
             if !root.np-has-cover: Text {
                 text: "♪";
                 color: Theme.text-dim;
-                font-size: 120px;
+                font-size: 120px * Theme.text-scale;
             }
         }
         VerticalLayout {
@@ -1114,12 +1165,12 @@ export component AppWindow inherits Window {
             Text {
                 text: root.np-device;
                 color: Theme.text-dim;
-                font-size: 18px;
+                font-size: 18px * Theme.text-scale;
             }
             Text {
                 text: root.np-title;
                 color: Theme.text;
-                font-size: 42px;
+                font-size: 42px * Theme.text-scale;
                 font-weight: 700;
                 wrap: word-wrap;
                 max-height: 110px;
@@ -1128,13 +1179,13 @@ export component AppWindow inherits Window {
             Text {
                 text: root.np-artist;
                 color: Theme.text;
-                font-size: 26px;
+                font-size: 26px * Theme.text-scale;
                 overflow: elide;
             }
             Text {
                 text: root.np-album;
                 color: Theme.text-dim;
-                font-size: 20px;
+                font-size: 20px * Theme.text-scale;
                 overflow: elide;
             }
             Rectangle { height: 24px; }
@@ -1154,19 +1205,19 @@ export component AppWindow inherits Window {
                 Text {
                     text: root.np-pos;
                     color: Theme.text-dim;
-                    font-size: 17px;
+                    font-size: 17px * Theme.text-scale;
                 }
                 Text {
                     text: root.np-playing ? "" : @tr("Paused");
                     color: Theme.text;
-                    font-size: 17px;
+                    font-size: 17px * Theme.text-scale;
                     font-weight: 600;
                     horizontal-alignment: center;
                 }
                 Text {
                     text: root.np-dur;
                     color: Theme.text-dim;
-                    font-size: 17px;
+                    font-size: 17px * Theme.text-scale;
                     horizontal-alignment: right;
                 }
             }
@@ -1176,11 +1227,61 @@ export component AppWindow inherits Window {
             y: parent.height - 56px;
             text: @tr("A  play / pause      ← →  previous / next      B  back to the menu");
             color: #F2F3F590;
-            font-size: 16px;
+            font-size: 16px * Theme.text-scale;
         }
     }
 
     // ---------- phone remote pairing code ----------
+    if root.help-open: Rectangle {
+        background: #000000C0;
+        Rectangle {
+            width: 820px;
+            height: root.help-rows.length * 40px + 150px;
+            border-radius: 18px * Theme.roundness;
+            background: Theme.surface;
+            Text {
+                x: 44px;
+                y: 34px;
+                text: root.help-title;
+                color: Theme.text;
+                font-size: 30px * Theme.text-scale;
+                font-weight: 700;
+            }
+            for r[i] in root.help-rows: Rectangle {
+                x: 44px;
+                y: 92px + i * 40px;
+                width: parent.width - 88px;
+                height: 34px;
+                Text {
+                    x: 0px;
+                    width: 230px;
+                    text: r.label;
+                    color: Theme.accent;
+                    font-size: 20px * Theme.text-scale;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                Text {
+                    x: 250px;
+                    width: parent.width - 250px;
+                    text: r.value;
+                    color: Theme.text;
+                    font-size: 20px * Theme.text-scale;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+            Text {
+                x: 44px;
+                y: parent.height - 40px;
+                text: @tr("Any button closes this");
+                color: Theme.text-dim;
+                font-size: 15px * Theme.text-scale;
+            }
+        }
+    }
+
     if root.qr-open: Rectangle {
         background: Theme.bg;
         HorizontalLayout {
@@ -1201,34 +1302,34 @@ export component AppWindow inherits Window {
                 Text {
                     text: @tr("Phone remote");
                     color: Theme.text;
-                    font-size: 36px;
+                    font-size: 36px * Theme.text-scale;
                     font-weight: 700;
                 }
                 Text {
                     text: @tr("Scan with the phone camera to pair it.");
                     color: Theme.text;
-                    font-size: 20px;
+                    font-size: 20px * Theme.text-scale;
                 }
                 Text {
                     text: @tr("Then add it to the home screen (Share → Add to Home Screen).");
                     color: Theme.text-dim;
-                    font-size: 17px;
+                    font-size: 17px * Theme.text-scale;
                 }
                 Text {
                     text: root.qr-url;
                     color: Theme.text-dim;
-                    font-size: 17px;
+                    font-size: 17px * Theme.text-scale;
                 }
                 Rectangle { height: 20px; }
                 Text {
                     text: @tr("Only show this code to people you trust: it controls the TV.");
                     color: Theme.text-dim;
-                    font-size: 15px;
+                    font-size: 15px * Theme.text-scale;
                 }
                 Text {
                     text: @tr("Any button: close");
                     color: Theme.accent;
-                    font-size: 16px;
+                    font-size: 16px * Theme.text-scale;
                 }
             }
         }
@@ -1242,7 +1343,7 @@ export component AppWindow inherits Window {
             y: 64px;
             text: @tr("Sign in to Stremio");
             color: Theme.text;
-            font-size: 36px;
+            font-size: 36px * Theme.text-scale;
             font-weight: 700;
         }
         for f[fi] in [
@@ -1259,7 +1360,7 @@ export component AppWindow inherits Window {
                 y: 0px;
                 text: f.label;
                 color: parent.active ? Theme.text : Theme.text-dim;
-                font-size: 18px;
+                font-size: 18px * Theme.text-scale;
                 font-weight: 600;
             }
             Rectangle {
@@ -1274,7 +1375,7 @@ export component AppWindow inherits Window {
                     width: parent.width - 32px;
                     text: f.value == "" ? f.empty : (fi == root.l-field ? f.value + "▏" : f.value);
                     color: f.value == "" ? Theme.text-dim : Theme.text;
-                    font-size: 22px;
+                    font-size: 22px * Theme.text-scale;
                     vertical-alignment: center;
                     overflow: elide;
                 }
@@ -1286,7 +1387,7 @@ export component AppWindow inherits Window {
             width: 520px;
             text: root.l-status;
             color: root.l-busy ? Theme.accent : Theme.text-dim;
-            font-size: 18px;
+            font-size: 18px * Theme.text-scale;
             wrap: word-wrap;
         }
         Text {
@@ -1295,7 +1396,7 @@ export component AppWindow inherits Window {
             width: 520px;
             text: @tr("B: back   ·   Shift: capitals   ·   Next / Sign in: bottom right");
             color: Theme.text-dim;
-            font-size: 16px;
+            font-size: 16px * Theme.text-scale;
         }
         Keyboard {
             x: parent.width - 6 * 62px - Theme.margin;
@@ -1320,7 +1421,7 @@ export component AppWindow inherits Window {
                 vertical-alignment: center;
                 text: root.toast;
                 color: Theme.text;
-                font-size: 18px;
+                font-size: 18px * Theme.text-scale;
             }
         }
     }
@@ -1333,17 +1434,17 @@ export component AppWindow inherits Window {
     Rectangle {
         background: black;
         opacity: root.launching != "" || root.intro ? 1 : 0;
-        animate opacity { duration: 450ms; easing: ease-in-out; }
+        animate opacity { duration: 250ms; easing: ease-in-out; }
     }
     Text {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         text: root.launching;
         color: Theme.text;
-        font-size: 28px;
+        font-size: 28px * Theme.text-scale;
         font-weight: 600;
         opacity: root.launching != "" ? 1 : 0;
-        animate opacity { duration: 300ms; delay: 200ms; easing: ease-out; }
+        animate opacity { duration: 200ms; delay: 100ms; easing: ease-out; }
     }
 
     // ---------- screensaver (topmost) ----------
@@ -1388,20 +1489,20 @@ export component AppWindow inherits Window {
             Text {
                 text: root.saver-title;
                 color: #F2F3F5B0;
-                font-size: 20px;
+                font-size: 20px * Theme.text-scale;
                 opacity: root.saver-show ? 1 : 0;
                 animate opacity { duration: 1000ms; }
             }
             Text {
                 text: root.clock;
                 color: Theme.text;
-                font-size: 88px;
+                font-size: 88px * Theme.text-scale;
                 font-weight: 300;  // real Inter Light file (bundled), not a faked weight
             }
             Text {
                 text: root.weather-long;
                 color: Theme.text-dim;
-                font-size: 24px;
+                font-size: 24px * Theme.text-scale;
             }
         }
 
@@ -1422,14 +1523,14 @@ export component AppWindow inherits Window {
             Text {
                 text: root.splash-title;
                 color: Theme.text;
-                font-size: 44px;
+                font-size: 44px * Theme.text-scale;
                 font-weight: 700;
                 horizontal-alignment: center;
             }
             Text {
                 text: root.splash-text;
                 color: Theme.text-dim;
-                font-size: 24px;
+                font-size: 24px * Theme.text-scale;
                 horizontal-alignment: center;
             }
         }
@@ -1438,7 +1539,7 @@ export component AppWindow inherits Window {
             y: parent.height - 80px;
             text: root.splash-hint;
             color: #6E7380;
-            font-size: 18px;
+            font-size: 18px * Theme.text-scale;
         }
     }
 }

@@ -53,6 +53,18 @@
   .q .t span { color:var(--dim); font-size:12px; }
   .q button { width:36px; height:36px; background:var(--surface2); font-size:14px; flex:none; }
   .empty { color:var(--dim); font-size:14px; padding:6px 2px; }
+  #now { display:none; background:var(--surface); border-radius:14px; padding:14px; margin-bottom:18px; }
+  #now.on { display:block; }
+  #now b { display:block; font-size:16px; margin-bottom:8px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #now .t { display:flex; justify-content:space-between; color:var(--dim); font-size:13px; }
+  #now input[type=range] { width:100%; padding:0; background:transparent; accent-color:var(--accent); }
+  #now .btns { display:flex; gap:8px; margin-top:8px; }
+  #now .btns button { flex:1; height:44px; background:var(--surface2); }
+  .up-row { display:flex; gap:8px; margin-top:8px; }
+  select { font:inherit; color:var(--text); background:var(--surface); border:0; border-radius:12px; padding:12px; }
+  #files { display:none; }
+  .bar { height:6px; background:var(--surface); border-radius:3px; margin-top:10px; overflow:hidden; display:none; }
+  .bar i { display:block; height:100%; width:0; background:var(--accent); }
   #toast { position:fixed; left:50%; bottom:24px; transform:translateX(-50%); background:var(--surface2);
     padding:10px 16px; border-radius:12px; font-size:14px; opacity:0; transition:opacity .2s; pointer-events:none; }
   #toast.on { opacity:1; }
@@ -61,6 +73,15 @@
 <body>
 <main>
   <header><h1>{{NAME}}</h1><span id="state">…</span></header>
+
+  <div id="now">
+    <b id="now-title"></b>
+    <input id="now-seek" type="range" min="0" max="100" value="0" step="1">
+    <div class="t"><span id="now-pos">0:00</span><span id="now-dur"></span></div>
+    <div class="btns">
+      <button id="now-back">−10 s</button><button data-k="playpause">Play / Pause</button><button id="now-fwd">+10 s</button>
+    </div>
+  </div>
 
   <div class="pad">
     <button class="up" data-k="up" aria-label="Up">▲</button>
@@ -94,6 +115,21 @@
     <button data-a="next" id="b-next">Play next</button>
     <button data-a="add">Add to queue</button>
   </div>
+
+  <div class="label">Add games (retro consoles)</div>
+  <div class="up-row">
+    <select id="sys">
+      <option value="snes">Super Nintendo</option><option value="nes">NES</option>
+      <option value="megadrive">Mega Drive</option><option value="gba">Game Boy Advance</option>
+      <option value="gbc">Game Boy Color</option><option value="gb">Game Boy</option>
+      <option value="psx">PlayStation</option><option value="mastersystem">Master System</option>
+      <option value="gamegear">Game Gear</option><option value="arcade">Arcade</option>
+      <option value="bios">BIOS files</option>
+    </select>
+    <button class="wide" id="pick" style="flex:1;height:48px;background:var(--accent);font-weight:600">Choose files</button>
+    <input id="files" type="file" multiple>
+  </div>
+  <div class="bar" id="bar"><i></i></div>
 
   <div class="qhead"><div class="label">Up next</div>
     <div><button id="skip">Skip to next</button><button id="clear">Clear</button></div></div>
@@ -173,6 +209,49 @@
     .catch(() => { document.getElementById('state').textContent = 'offline'; });
   poll(); setInterval(poll, 3000);
   loadQueue(); setInterval(loadQueue, 5000);
+
+  // Now playing: title, position, seek (only while the player has the screen).
+  const fmt = (t) => { t = Math.max(0, Math.floor(t)); const h = Math.floor(t / 3600), m = Math.floor(t % 3600 / 60), s = t % 60;
+    return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(s).padStart(2, '0'); };
+  const nowBox = document.getElementById('now'), seekEl = document.getElementById('now-seek');
+  let dragging = false, nowPos = 0;
+  const loadNow = () => fetch('/now').then(r => r.json()).then(n => {
+    const on = !!n.title; nowBox.classList.toggle('on', on); if (!on) return;
+    document.getElementById('now-title').textContent = n.title;
+    nowPos = n.pos || 0;
+    const live = n.live || !(n.dur > 0);
+    seekEl.style.display = live ? 'none' : '';
+    document.getElementById('now-dur').textContent = live ? 'Live' : fmt(n.dur);
+    if (!dragging) { seekEl.max = Math.max(1, Math.floor(n.dur || 1)); seekEl.value = Math.floor(nowPos); }
+    document.getElementById('now-pos').textContent = fmt(dragging ? seekEl.value : nowPos);
+  }).catch(() => {});
+  seekEl.addEventListener('input', () => { dragging = true; document.getElementById('now-pos').textContent = fmt(seekEl.value); });
+  seekEl.addEventListener('change', () => { post('/seek', String(seekEl.value)); setTimeout(() => { dragging = false; }, 1500); });
+  document.getElementById('now-back').addEventListener('click', () => post('/seek', String(Math.max(0, nowPos - 10))));
+  document.getElementById('now-fwd').addEventListener('click', () => post('/seek', String(nowPos + 10)));
+  loadNow(); setInterval(loadNow, 1000);
+
+  // Add games: one file after the other, with progress.
+  const files = document.getElementById('files'), bar = document.getElementById('bar');
+  document.getElementById('pick').addEventListener('click', () => files.click());
+  files.addEventListener('change', async () => {
+    const sys = document.getElementById('sys').value, list = [...files.files];
+    for (let i = 0; i < list.length; i++) {
+      const f = list[i];
+      bar.style.display = 'block';
+      const msg = await new Promise((done) => {
+        const x = new XMLHttpRequest();
+        x.open('POST', '/upload?system=' + encodeURIComponent(sys) + '&name=' + encodeURIComponent(f.name));
+        x.setRequestHeader('x-hub', '1');
+        x.upload.onprogress = (e) => { if (e.lengthComputable) bar.firstElementChild.style.width = (100 * e.loaded / e.total) + '%'; };
+        x.onload = () => done(x.responseText || ('Error ' + x.status));
+        x.onerror = () => done('Upload failed');
+        x.send(f);
+      });
+      toast((list.length > 1 ? `${i + 1}/${list.length}: ` : '') + msg);
+    }
+    bar.style.display = 'none'; bar.firstElementChild.style.width = '0'; files.value = '';
+  });
 </script>
 </body>
 </html>

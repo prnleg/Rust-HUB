@@ -1,9 +1,9 @@
 # Rust-HUB
 
 **A fast, modern TV home screen for small Linux boards — written in Rust.**
-Movies and series from the Stremio add-on ecosystem, YouTube, game streaming from your PC, AirPlay,
-a Bluetooth speaker and a phone remote, all driven with a game controller. Made to feel like
-Google TV / Apple TV on a 1 GB Raspberry Pi 3.
+Movies and series from the Stremio add-on ecosystem, live TV, YouTube, retro games, game streaming
+from your PC, AirPlay, a Bluetooth speaker and a phone remote, all driven with a game controller.
+Made to feel like Google TV / Apple TV on a 1 GB Raspberry Pi 3.
 
 ![Home](docs/screens/home.png)
 
@@ -12,14 +12,19 @@ Google TV / Apple TV on a 1 GB Raspberry Pi 3.
 | | |
 |---|---|
 | ![Title page](docs/screens/title.png) | **Watch** — catalogs from Stremio add-ons (Cinemeta, Torrentio, your own account), title pages with trailers, the best stream picked for your Wi-Fi, resume, Continue watching, Up next, subtitles and audio in your language. |
-| ![Search](docs/screens/search.png) | **Search** — on-screen keyboard or type on your phone; movies, series and YouTube together. |
-| ![YouTube](docs/screens/youtube.png) | **YouTube** — up to 1080p (60 fps videos converted to 1080p30 on the server for small boards). |
-| ![Games](docs/screens/games.png) | **Games** — your Sunshine apps with Steam box art; Moonlight streaming; wakes the PC with Wake-on-LAN. |
+| ![Live TV](docs/screens/tv.png) | **Live TV** — free Pluto TV channels for your country, broadcasters' official 24/7 YouTube lives, and an antenna through tvheadend; grouped (Open TV, News, Sports, …), favorites, Up / Down to change channel. |
+| ![Search](docs/screens/search.png) | **Search** — on-screen keyboard made for a controller, or type on your phone; movies, series, YouTube and your games together. |
+| ![YouTube](docs/screens/youtube.png) | **YouTube** — up to 1080p (60 fps videos converted to 1080p30 on the server for small boards); queue videos from the phone. |
+| ![Retro games](docs/screens/retro.png) | **Retro games** — SNES, NES, Mega Drive, Game Boy, PlayStation and more with RetroArch, emulators picked for a Pi 3; box art, A–Z rows for big collections, progress kept on quit, saves backed up. Add games from the phone. |
+| ![Games](docs/screens/games.png) | **PC games** — your Sunshine apps with Steam box art; Moonlight streaming; wakes the PC with Wake-on-LAN. |
 | ![Now Playing](docs/screens/nowplaying.png) | **Bluetooth speaker** — phones play music through the TV; Now Playing with album art; control the phone with the controller. |
 | ![Settings](docs/screens/settings.png) | **Settings** — playback, screen, Bluetooth, games, Stremio account, system (Wi-Fi, speed test, power check), phone remote pairing. |
 
-Also: **AirPlay** mirroring, a **screensaver** with backdrops, clock and weather, **Stremio
-account** sync both ways, and **skins**.
+Also: **AirPlay** mirroring (PIN for new devices), a **screensaver** with backdrops, clock and
+weather, **Stremio account** sync both ways, **skins**, a button guide on the View button, and a
+screen that fits any TV (1080p, 720p, older 4:3 sets).
+
+![Buttons](docs/screens/help.png)
 
 ### Skins
 
@@ -54,17 +59,44 @@ box itself when it's strong enough.
 ## Two ways to run it
 
 - **Standalone** — everything on one box, with a built-in torrent engine (no extra server). Pi 4 /
-  Pi 5 / mini PC.
-- **Split** — the box shows and plays; a home server (Docker) does the heavy lifting. Pi 3.
+  Pi 5 / Orange Pi / mini PC.
+- **Split** — the box shows and plays; a "server" does the heavy lifting. Any computer at home
+  that stays on and runs Docker (an old PC, a NAS). Pi 3.
 
-Same code, one config file (`/etc/rust-hub/hub.toml`). Features adapt to what's installed.
-→ [Install guide](docs/install.md)
+Same code, one config file (`/etc/rust-hub/hub.toml`). Each part is optional and features adapt
+to what's installed: no PC → no PC row; no RetroArch → no retro games; no server → standalone.
+→ [Install guide](docs/install.md) (with a feature table for both setups)
 
 ## Secure by default
 
-The server needs a shared key; it never fetches addresses on your home network for others; video
-players and receivers run sandboxed; the phone remote needs pairing; a firewall lets only your home
-network in. → [Security](docs/12-security.md)
+- **Only your home network gets in.** A firewall on the box, an allow-list on the server, and a
+  gate in front of stremio-server (which has no password of its own).
+- **The server needs a shared key** and never fetches addresses on your home network for others.
+- **Video players and receivers run sandboxed** (mpv, UxPlay, Moonlight, RetroArch).
+- **The phone remote needs pairing** (QR code on the TV).
+- **New devices prove they can see the TV:** AirPlay needs a PIN, and Bluetooth needs a code typed on the phone.
+
+→ [Security](docs/12-security.md): threat model, tests, and what is accepted.
+
+## What talks to what
+
+Nothing here needs to be reachable from the internet. No account is needed, and there is no
+tracking or telemetry.
+
+| From → to | Port | What |
+|---|---|---|
+| TV box → server (hub-server) | 7070 | Catalogs, images, YouTube links, live TV, conversion, game-save backups. Key + allow-list. |
+| TV box → server (stremio-server) | 11470 | Torrent video. Allow-list gate. |
+| TV box → gaming PC (Sunshine) | 47984–48010 | Moonlight streaming, after pairing with a PIN. Wake-on-LAN packet when the PC is off. |
+| Phone → TV box | 8080 | Phone remote, paired phones only. |
+| iPhone / Mac → TV box | 7000–7100 | AirPlay, PIN once per device. |
+| Phone ↔ TV box | Bluetooth | Speaker, only paired phones. Pairing only for 2 minutes after you start it. |
+| Server → internet | 443 | The Stremio add-ons you choose (and the artwork they point to); your Stremio account if you sign in (api.strem.io); YouTube (yt-dlp); Pluto TV; weather (Open-Meteo) for an approximate location from the server's IP (ip-api.com); album art (iTunes Search); box art (Steam, libretro-thumbnails on GitHub). |
+| TV box → internet | 443 | Only the video itself when the source is a direct web link (YouTube, Pluto TV, web streams). Everything else goes through the server; standalone, the box does the server's list itself. |
+
+**Plain HTTP on your home network:** traffic between the box and the server isn't encrypted,
+because a Pi 3 can't spare the CPU. Keep the Wi-Fi password private, and put guests on a guest
+network.
 
 ## Build it
 

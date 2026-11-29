@@ -3,7 +3,7 @@ Description=Rust-HUB Games (Moonlight stream)
 After=network-online.target sound.target getty@tty1.service rust-hub.service
 Wants=network-online.target
 # One screen owner at a time.
-Conflicts=getty@tty1.service rust-hub.service uxplay.service hub-player.service
+Conflicts=getty@tty1.service rust-hub.service uxplay.service hub-player.service retroarch.service
 
 [Service]
 User=@USER@

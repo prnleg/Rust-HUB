@@ -48,6 +48,10 @@ pub enum Msg {
     TracksDue(String),
     /// Stream picker: tracks of a stream (url, label).
     Tracks(String, Result<String, String>),
+    /// Live TV tab (refreshed every few minutes for now / next).
+    Tv(hub_protocol::TvGuide),
+    /// "More like this" for (title name, result).
+    Similar(String, Result<hub_protocol::Row, String>),
     /// Settings values read on a worker thread.
     Facts(Vec<(settings::Id, String)>),
 }
@@ -76,6 +80,18 @@ pub struct App {
     pub(crate) launch_timer: Timer,
     /// Stream picker: waits ~1 s on a focused stream before probing its tracks.
     pub(crate) tracks_timer: Timer,
+    /// Look-ahead: after ~0.8 s on a YouTube / TV card the server resolves its link (cached).
+    pub(crate) prefetch_timer: Timer,
+    pub(crate) prefetched: Rc<std::cell::RefCell<HashMap<String, std::time::Instant>>>,
+    /// "LT / RT" hint shown on the TV tab (once per start).
+    pub(crate) tv_hint_shown: bool,
+    /// TV tab: groups and lists from hub-server; the open group (None = the tiles).
+    pub(crate) tv_guide: Option<hub_protocol::TvGuide>,
+    pub(crate) tv_group: Option<usize>,
+    /// Back from a channel: (row, col) to focus once the TV rows are in.
+    pub(crate) tv_restore: Option<(usize, usize)>,
+    /// Games tab: the console page open (folder name), None = consoles / recently played.
+    pub(crate) games_console: Option<String>,
     /// Stream picker: url -> tracks label ("" = being looked up).
     pub(crate) tracks: HashMap<String, String>,
     pub(crate) hero_timer: Timer,
@@ -255,28 +271,60 @@ impl App {
         }
         self.build_pages(ui);
         let in_tabs = self.nav.in_tabs;
+        let refilled = home
+            .tabs
+            .iter()
+            .any(|t| t.name == self.tabs[self.nav.tab].name);
         if let Some((tab, row, col)) = self.restore.take() {
-            // Back from the player: same tab / row / poster as before.
-            self.nav.tab = tab.min(self.tabs.len() - 1);
-            self.nav.set_rows(row_lens(&self.tabs[self.nav.tab]));
-            if !self.nav.cols.is_empty() {
-                self.nav.row = row.min(self.nav.cols.len() - 1);
-                let len = row_lens(&self.tabs[self.nav.tab])[self.nav.row];
-                self.nav.cols[self.nav.row] = col.min(len.saturating_sub(1));
-                self.nav.in_tabs = false;
-            }
-            ui.set_page_index(self.nav.tab as i32);
+            self.apply_restore(ui, tab, row, col);
+        } else if !refilled {
+            // Another tab is shown (e.g. Games, restored at start): leave its focus alone.
+            self.sync(ui);
         } else {
             self.nav.set_rows(row_lens(&self.tabs[self.nav.tab]));
             self.nav.in_tabs = in_tabs && !self.nav.cols.is_empty() || self.nav.cols.is_empty();
+            self.cols
+                .set_vec(self.nav.cols.iter().map(|c| *c as i32).collect::<Vec<_>>());
+            self.sync(ui);
         }
-        self.cols.set_vec(vec![0; self.nav.cols.len()]);
-        self.sync(ui);
+        self.refresh_suggestions(ui);
         // sync() touches the hero for the home focus; keep the title page's while it's open.
         if let Some(d) = &self.details {
             let item = d.item.clone();
             ui.set_hero(card(&item, &self.imgs));
             self.show_hero(ui, item.hero.clone());
+        }
+    }
+
+    /// Back from the player / a game / AirPlay: same tab, row and card as before.
+    pub(crate) fn apply_restore(&mut self, ui: &AppWindow, tab: usize, row: usize, col: usize) {
+        self.nav.tab = tab.min(self.tabs.len() - 1);
+        self.nav.set_rows(row_lens(&self.tabs[self.nav.tab]));
+        if !self.nav.cols.is_empty() {
+            self.nav.row = row.min(self.nav.cols.len() - 1);
+            let len = row_lens(&self.tabs[self.nav.tab])[self.nav.row];
+            self.nav.cols[self.nav.row] = col.min(len.saturating_sub(1));
+            self.nav.in_tabs = false;
+        }
+        ui.set_page_index(self.nav.tab as i32);
+        self.cols
+            .set_vec(self.nav.cols.iter().map(|c| *c as i32).collect::<Vec<_>>());
+        self.sync(ui);
+    }
+
+    /// Tabs whose content is on this device (not from hub-server): restore at once on start,
+    /// instead of waiting ~2 s for the Home data (the screen showed Home meanwhile).
+    pub(crate) fn restore_local_now(&mut self, ui: &AppWindow) {
+        let Some((tab, row, col)) = self.restore else {
+            return;
+        };
+        let local = self
+            .tabs
+            .get(tab)
+            .is_some_and(|t| matches!(t.name, "Games" | "AirPlay" | "Settings" | "Search"));
+        if local {
+            self.restore = None;
+            self.apply_restore(ui, tab, row, col);
         }
     }
 
@@ -286,9 +334,26 @@ impl App {
             self.refresh_facts(ui); // fresh numbers (network, power, …)
             self.settings_sync(ui);
         }
+        // Search with nothing typed: fresh recent searches / popular titles.
+        if self.on_search_tab() && self.search.query.is_empty() {
+            let keys = self.search.keys;
+            self.refresh_suggestions(ui);
+            self.search.keys = keys;
+        }
+        // Games tab: pick up games copied in since the last look.
+        if self.tabs[self.nav.tab].name == "Games" {
+            let apps = self.games.clone();
+            self.set_games(ui, apps);
+        }
+        // Long pages: say once per start how to skip through them.
+        if self.tabs[self.nav.tab].name == "TV" && !std::mem::replace(&mut self.tv_hint_shown, true)
+        {
+            self.show_toast(ui, "LT / RT: jump between categories".into());
+        }
         let in_tabs = self.nav.in_tabs;
         self.nav.set_rows(row_lens(&self.tabs[self.nav.tab]));
-        self.nav.in_tabs = in_tabs;
+        // An empty tab (still loading, no channels) has nothing to focus but the tab bar.
+        self.nav.in_tabs = in_tabs || self.nav.cols.is_empty();
         self.cols.set_vec(vec![0; self.nav.cols.len()]);
         self.sync(ui);
         // Dim, swap the visible page at the darkest point, brighten (see `dim` in app.slint).
@@ -333,10 +398,18 @@ impl App {
         }
         self.request_visible();
         self.search_sync(ui);
+        self.prefetch_focused();
         let on_continue = matches!(&self.tabs[self.nav.tab].page,
             demo::Page::Media(rows) if rows.get(self.nav.row).is_some_and(|r| r.title == "Continue watching"));
+        let on_tv = !self.nav.in_tabs && self.focused_item().is_some_and(|i| i.kind == "tv");
+        let on_favs = matches!(&self.tabs[self.nav.tab].page,
+            demo::Page::Media(rows) if rows.get(self.nav.row).is_some_and(|r| r.title == "Favorites"));
         ui.set_card_hint(if on_continue {
             "Y  Remove from Continue watching".into()
+        } else if on_tv && on_favs {
+            "A  Watch      Y  Remove from Favorites".into()
+        } else if on_tv {
+            "A  Watch      Y  Add to Favorites".into()
         } else {
             SharedString::new()
         });
@@ -494,6 +567,34 @@ impl App {
             ui.set_qr_open(false); // any button closes the pairing code
             return;
         }
+        if ui.get_help_open() {
+            ui.set_help_open(false); // any button closes the help
+            return;
+        }
+        if action == Action::Help {
+            self.show_help(ui);
+            return;
+        }
+        // Home (Xbox button): close whatever is open and go to the Home tab, from anywhere.
+        if action == Action::Home {
+            if self.np.open {
+                self.np_close(ui);
+            }
+            if self.login.is_some() {
+                self.close_login(ui);
+            }
+            if self.details.is_some() {
+                self.close_details(ui);
+            }
+            self.search.keys = false;
+            self.set.row = None;
+            self.nav.in_tabs = true;
+            match self.nav.apply(Action::Home) {
+                Outcome::TabChanged => self.load_tab(ui),
+                _ => self.sync(ui),
+            }
+            return;
+        }
         if self.np.open {
             self.np_action(ui, action);
             return;
@@ -515,7 +616,15 @@ impl App {
             return;
         }
         if action == Action::Option {
-            self.remove_from_continue(ui);
+            // Y: TV channel -> Favorites; Continue watching -> remove (press twice).
+            if let Some(item) = self.focused_item().filter(|i| i.kind == "tv").cloned() {
+                self.tv_toggle_favorite(ui, &item);
+            } else {
+                self.remove_from_continue(ui);
+            }
+            return;
+        }
+        if action == Action::Back && (self.tv_back(ui) || self.games_back(ui)) {
             return;
         }
         match self.nav.apply(action) {
@@ -525,10 +634,22 @@ impl App {
             Outcome::Activate { tab, row, col } => match &self.tabs[tab].page {
                 demo::Page::Media(rows) => {
                     let item = rows[row].items[col].clone();
-                    if item.kind == "youtube" {
+                    if self.on_search_tab() && item.kind != "query" {
+                        self.remember_search();
+                    }
+                    // YouTube and live TV play at once (no title page).
+                    if item.kind == "query" {
+                        self.search_again(ui, &item);
+                    } else if item.kind == "tvgroup" {
+                        self.tv_open_group(ui, &item);
+                    } else if item.kind == "youtube" || item.kind == "tv" {
                         self.play_youtube(ui, &item);
                     } else if item.kind == "game" {
                         self.play_game(ui, &item);
+                    } else if item.kind == "rom" {
+                        self.play_rom(ui, &item);
+                    } else if item.kind == "console" {
+                        self.open_console(ui, &item);
                     } else {
                         self.open_details(ui, &item);
                     }

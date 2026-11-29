@@ -1,0 +1,38 @@
+[Unit]
+Description=Rust-HUB retro games (RetroArch)
+After=sound.target getty@tty1.service rust-hub.service
+# One screen owner at a time.
+Conflicts=getty@tty1.service rust-hub.service uxplay.service hub-player.service moonlight.service
+
+[Service]
+User=@USER@
+Group=@USER@
+SupplementaryGroups=input video render audio
+PAMName=login
+TTYPath=/dev/tty1
+StandardInput=tty
+StandardOutput=journal
+StandardError=journal
+ExecStart=/opt/rust-hub/bin/hub-retro
+# Whatever happens (quit, crash), go back to Rust-HUB.
+ExecStopPost=+/opt/rust-hub/bin/hub-go-home
+# Copy the saves to hub-server in the background (low priority, skipped when unchanged).
+ExecStopPost=-+/bin/systemctl start --no-block hub-retro-backup.service
+TimeoutStopSec=15
+KillSignal=SIGINT
+# Sandbox: emulators parse game files (C code). Even a bug in it can't gain
+# privileges (no sudo / setuid), change system files or load kernel modules.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictSUIDSGID=yes
+ProtectSystem=full
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+# No network sockets at all (AF_NETLINK: controller hot-plug events).
+RestrictAddressFamilies=AF_UNIX AF_NETLINK

@@ -14,6 +14,9 @@
 //!   POST /queue/add   body = link: at the end (starts it when nothing plays and the queue is empty)
 //!   POST /queue/next  body = link: first in the queue
 //!   POST /queue/play/<i> · /queue/up/<i> · /queue/remove/<i> · /queue/skip · /queue/clear
+//!   GET  /now         what the player shows (title, pos, dur, paused, live) or {}
+//!   POST /seek        body = seconds: jump there (through the player script)
+//!   POST /upload?system=<folder>&name=<file>   body = a game file (up to 1 GB) into roms_dir
 //!
 //! Security: pairing key. The TV shows a QR code with `/?k=<key>` (Settings → System → Phone
 //! remote); opening it stores the key as a cookie (HttpOnly, SameSite=Strict). Every other request
@@ -29,6 +32,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 mod queue;
+mod upload;
 
 const PAGE: &str = include_str!("page.html");
 const MPV: &str = "/tmp/mpv.sock";
@@ -121,6 +125,7 @@ fn handle(mut conn: TcpStream) -> std::io::Result<()> {
     let (method, target) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     let mut len = 0usize;
+    let mut full_len = 0u64;
     let (mut cookie_ok, mut xhub) = (false, false);
     for _ in 0..=MAX_HEADERS {
         let h = read_line_limited(&mut reader)?;
@@ -132,7 +137,8 @@ fn handle(mut conn: TcpStream) -> std::io::Result<()> {
         };
         let v = v.trim();
         if k.eq_ignore_ascii_case("content-length") {
-            len = v.parse().unwrap_or(0).min(4096);
+            full_len = v.parse().unwrap_or(0);
+            len = full_len.min(4096) as usize;
         } else if k.eq_ignore_ascii_case("cookie") {
             cookie_ok |= v
                 .split(';')
@@ -141,6 +147,23 @@ fn handle(mut conn: TcpStream) -> std::io::Result<()> {
         } else if k.eq_ignore_ascii_case("x-hub") {
             xhub = true;
         }
+    }
+    // Uploads stream to disk (big bodies); everything else is small and read here.
+    if method == "POST" && path == "/upload" {
+        let ok = cookie_ok && xhub;
+        let (status, msg) = if ok {
+            match upload::save(query, &mut reader, full_len) {
+                Ok(name) => ("200 OK", format!("Added {name}")),
+                Err(e) => ("400 Bad Request", e),
+            }
+        } else {
+            ("401 Unauthorized", "not paired".to_string())
+        };
+        return write!(
+            conn,
+            "HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{msg}",
+            msg.len()
+        );
     }
     let mut body = vec![0u8; len];
     reader.read_exact(&mut body)?;
@@ -198,6 +221,26 @@ fn handle(mut conn: TcpStream) -> std::io::Result<()> {
             }
             None => ("400 Bad Request", "text/plain", "Not a YouTube link".into()),
         },
+        ("GET", "/now") => (
+            "200 OK",
+            "application/json",
+            if screen() == "player" {
+                std::fs::read_to_string("/tmp/hub-now.json").unwrap_or_else(|_| "{}".into())
+            } else {
+                "{}".into()
+            },
+        ),
+        ("POST", "/seek") => {
+            if let Ok(t) = body.trim().parse::<f64>()
+                && t.is_finite()
+                && t >= 0.0
+            {
+                mpv(&format!(
+                    r#"{{"command":["script-message","hub-seek-to","{t:.1}"]}}"#
+                ));
+            }
+            ("204 No Content", "text/plain", String::new())
+        }
         ("GET", "/queue") => (
             "200 OK",
             "application/json",

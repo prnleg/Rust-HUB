@@ -2,8 +2,10 @@
 # Rust-HUB Bluetooth speaker: phones play through the TV as ui.device_name (A2DP sink, BlueALSA).
 # Off by default (0 MB); on = bluealsa + bluealsa-aplay (~5 MB), also after reboots.
 #   hub-bt-speaker on | off | pair | status
-# pair: speaker on + visible/pairable for 2 min (bt-agent "Just Works"); every device paired in
-# that window is trusted so it reconnects later without an agent. Never visible otherwise.
+# pair: speaker on + visible/pairable for 2 min. The TV shows a 6-digit code that the phone must
+# type (bt-agent DisplayOnly → passkey entry; the code goes to /run/hub-bt-pair/passkey for
+# Rust-HUB). Every device paired in that window is trusted so it reconnects later without an
+# agent. Never visible otherwise.
 set -u
 NAME=$(/opt/rust-hub/bin/rust-hub --config ui.device_name 2>/dev/null)
 [ -n "$NAME" ] || NAME="Rust-HUB"
@@ -22,7 +24,13 @@ off)
     ;;
 pair)
     "$0" on
-    timeout "$WINDOW" bt-agent -c NoInputNoOutput >/dev/null 2>&1 &
+    RUN=/run/hub-bt-pair
+    mkdir -p "$RUN" && chmod 755 "$RUN" && rm -f "$RUN/passkey"
+    # "Passkey: 123456" lines from the agent → the file the TV shows.
+    timeout "$WINDOW" stdbuf -oL bt-agent -c DisplayOnly 2>&1 | while IFS= read -r line; do
+        code=$(printf '%s' "$line" | sed -n 's/.*[Pp]asskey[^0-9]*\([0-9][0-9]*\).*/\1/p')
+        [ -n "$code" ] && printf '%06d\n' "$code" > "$RUN/passkey"
+    done &
     sleep 1
     bluetoothctl pairable on >/dev/null
     bluetoothctl discoverable-timeout "$WINDOW" >/dev/null
@@ -36,6 +44,7 @@ pair)
     done
     bluetoothctl discoverable off >/dev/null
     bluetoothctl pairable off >/dev/null
+    rm -f "$RUN/passkey"
     ;;
 status)
     if systemctl is-active --quiet hub-bt-pair.service; then echo pairing

@@ -13,7 +13,10 @@ use crate::{
     youtube,
 };
 
-pub async fn home(State(st): State<Shared>) -> Response {
+pub async fn home(
+    State(st): State<Shared>,
+    axum::extract::Query(q): axum::extract::Query<TzQuery>,
+) -> Response {
     let cached = {
         let c = st.home.lock().await;
         c.as_ref()
@@ -43,6 +46,17 @@ pub async fn home(State(st): State<Shared>) -> Response {
         }
         if let Some(row) = st.history.row().await {
             tab.rows.insert(0, row);
+        }
+        // "Live TV" after Continue watching / My list (fresh: what's on changes).
+        let chans = st.tv.all(&st.http).await;
+        let favs = st.tv.favorites().await;
+        if let Some(row) = crate::tv::home_row(&chans, &favs, q.tz.clamp(-720, 840)) {
+            let at = tab
+                .rows
+                .iter()
+                .take_while(|r| r.title == "Continue watching" || r.title == "My list")
+                .count();
+            tab.rows.insert(at, row);
         }
     }
     Json(h).into_response()
@@ -123,6 +137,31 @@ pub async fn meta_handler(
     }
 }
 
+#[derive(serde::Deserialize)]
+pub struct SimilarQuery {
+    /// Genres, comma-separated.
+    #[serde(default)]
+    g: String,
+}
+
+/// `/api/similar/{kind}/{id}?g=Action,Drama` -> Row "More like this".
+pub async fn similar_handler(
+    State(st): State<Shared>,
+    Path((kind, id)): Path<(String, String)>,
+    axum::extract::Query(q): axum::extract::Query<SimilarQuery>,
+) -> Response {
+    let genres: Vec<String> =
+        q.g.split(',')
+            .map(|g| g.trim().chars().take(40).collect::<String>())
+            .filter(|g| !g.is_empty())
+            .take(2)
+            .collect();
+    if genres.is_empty() {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    Json(addons::similar(&st.http, &kind, &id, &genres).await).into_response()
+}
+
 pub async fn streams_handler(
     State(st): State<Shared>,
     Path((kind, id)): Path<(String, String)>,
@@ -160,6 +199,9 @@ pub async fn progress_handler(
 #[derive(serde::Deserialize)]
 pub struct SearchQuery {
     q: String,
+    /// The TV's offset from UTC in minutes (TV channel programme times).
+    #[serde(default)]
+    tz: i32,
 }
 
 /// `/api/search?q=...` -> a Tab with a Movies row and a Series row (empty rows kept, so the
@@ -191,6 +233,12 @@ pub async fn search_handler(
     match yt {
         Ok(row) => tab.rows.push(row),
         Err(e) => eprintln!("youtube search: {e}"),
+    }
+    // Live channels (name or what's on now), right after the movies / series.
+    let chans = st.tv.all(&st.http).await;
+    if let Some(row) = crate::tv::search(&chans, query, q.tz.clamp(-720, 840)) {
+        let at = tab.rows.len().min(2);
+        tab.rows.insert(at, row);
     }
     Json(tab).into_response()
 }
@@ -257,6 +305,71 @@ pub async fn youtube_play(Path(id): Path<String>) -> Response {
         Ok(p) => Json(p).into_response(),
         Err(e) => {
             eprintln!("youtube {id}: {e}");
+            (StatusCode::BAD_GATEWAY, e).into_response()
+        }
+    }
+}
+
+#[derive(serde::Deserialize)]
+pub struct TzQuery {
+    /// The TV's offset from UTC in minutes (programme times).
+    #[serde(default)]
+    tz: i32,
+}
+
+/// `/api/tv?tz=-180` -> the TV tab: big groups with lists inside, recent channels.
+pub async fn tv_handler(
+    State(st): State<Shared>,
+    axum::extract::Query(q): axum::extract::Query<TzQuery>,
+) -> Response {
+    let chans = st.tv.all(&st.http).await;
+    let (recent, favs) = (st.tv.recent().await, st.tv.favorites().await);
+    Json(crate::tv::guide(
+        &chans,
+        &recent,
+        &favs,
+        q.tz.clamp(-720, 840),
+    ))
+    .into_response()
+}
+
+/// `POST /api/tv/favorite/{id}` -> {"favorite": bool} (toggles).
+pub async fn tv_favorite(State(st): State<Shared>, Path(id): Path<String>) -> Response {
+    if id.len() > 96
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.~".contains(&b))
+    {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let fav = st.tv.toggle_favorite(&id).await;
+    Json(serde_json::json!({ "favorite": fav })).into_response()
+}
+
+#[derive(serde::Deserialize)]
+pub struct PrefetchQuery {
+    /// 1 = the menu is only looking ahead (focused card): resolve, but don't count as watched.
+    #[serde(default)]
+    prefetch: u8,
+}
+
+/// `/api/tv/play/{id}` -> a stream link for one channel (same shape as YouTube).
+pub async fn tv_play(
+    State(st): State<Shared>,
+    Path(id): Path<String>,
+    axum::extract::Query(q): axum::extract::Query<PrefetchQuery>,
+) -> Response {
+    if id.len() > 96
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.~".contains(&b))
+    {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    match st.tv.play(&st.http, &id, q.prefetch != 1).await {
+        Ok(p) => Json(p).into_response(),
+        Err(e) => {
+            eprintln!("tv {id}: {e}");
             (StatusCode::BAD_GATEWAY, e).into_response()
         }
     }

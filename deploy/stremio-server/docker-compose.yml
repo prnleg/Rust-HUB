@@ -1,0 +1,31 @@
+# stremio-server (torrents for the split setup) behind an allow-list gate.
+# stremio-server has no login, so it gets no published port: only "gate" (nginx, ~5 MB RAM)
+# is reachable, and it lets in only the addresses in gate.conf (your home network).
+#   cp -r deploy/stremio-server ~/stremio-server && cd ~/stremio-server
+#   edit gate.conf (your home network), then: docker compose up -d
+# Rust-HUB: engine.url / HUB_ENGINE = http://<server-ip>:11470
+name: stremio-server
+services:
+  stremio-server:
+    image: stremio/server:latest   # pin a digest for reproducible installs
+    container_name: stremio-server
+    restart: unless-stopped
+    expose: ["11470"]
+    volumes:
+      - ./data:/root/.stremio-server
+    mem_limit: 3g
+    cpu_shares: 512
+
+  gate:
+    image: nginx:1.27-alpine
+    container_name: stremio-gate
+    restart: unless-stopped
+    depends_on: [stremio-server]
+    ports:
+      - "0.0.0.0:11470:11470"   # IPv4 only
+    volumes:
+      - ./gate.conf:/etc/nginx/conf.d/default.conf:ro
+    mem_limit: 64m
+    cap_drop: [ALL]
+    cap_add: [CHOWN, SETUID, SETGID, NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]

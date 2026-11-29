@@ -8,6 +8,7 @@
 mod account;
 mod addons;
 mod api;
+mod backup;
 mod cover;
 #[cfg(feature = "torrent")]
 mod engine;
@@ -19,6 +20,7 @@ mod settings;
 mod title;
 mod tracks;
 mod transcode;
+mod tv;
 mod weather;
 mod youtube;
 
@@ -47,6 +49,8 @@ pub struct AppState {
     /// Add-ons from HUB_ADDONS (used alone when no Stremio account is signed in).
     addons: Vec<String>,
     account: account::Account,
+    /// Live TV (Pluto TV, M3U lists).
+    tv: Arc<tv::Tv>,
     home: Mutex<Option<(Instant, Arc<hub_protocol::Home>)>>,
     cache_dir: PathBuf,
     /// Image work is CPU heavy: at most 2 at a time (the server runs other things).
@@ -108,6 +112,7 @@ async fn main() {
         },
         addons,
         account,
+        tv: Arc::new(tv::Tv::default()),
         home: Mutex::new(None),
         cache_dir,
         img_jobs: Semaphore::new(2),
@@ -124,9 +129,16 @@ async fn main() {
         .route("/api/weather", get(api::weather_handler))
         .route("/api/meta/{kind}/{id}", get(api::meta_handler))
         .route("/api/streams/{kind}/{id}", get(api::streams_handler))
+        .route("/api/similar/{kind}/{id}", get(api::similar_handler))
         .route("/api/search", get(api::search_handler))
         .route("/api/youtube/play/{id}", get(api::youtube_play))
         .route("/api/youtube/info/{id}", get(api::youtube_info))
+        .route("/api/tv", get(api::tv_handler))
+        .route("/api/tv/play/{id}", get(api::tv_play))
+        .route(
+            "/api/tv/favorite/{id}",
+            axum::routing::post(api::tv_favorite),
+        )
         .route("/api/cover", get(api::cover_handler))
         .route("/api/refresh", axum::routing::post(api::refresh_handler))
         .route(
@@ -154,6 +166,12 @@ async fn main() {
         .route("/api/probe", get(transcode::probe))
         .route("/api/tracks", get(tracks::tracks))
         .route("/img/{kind}/{key}", get(api::image))
+        .route(
+            "/api/backup/{name}",
+            axum::routing::post(backup::put)
+                .layer(axum::extract::DefaultBodyLimit::max(backup::MAX)),
+        )
+        .route("/api/backup/{name}/latest", get(backup::latest))
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             require_key,
@@ -166,7 +184,15 @@ async fn main() {
     let app = app
         .route("/engine/{hash}/{idx}", get(engine::stream))
         .route("/engine/{hash}/{idx}/stats.json", get(engine::stats));
-    let app = app.merge(api).with_state(state);
+    state.tv.spawn_live_checks();
+    // HUB_ALLOW: only these clients connect at all (on top of the key), /health included.
+    let app = app
+        .merge(api)
+        .layer(axum::middleware::from_fn(allow_client))
+        .with_state(state);
+    if !conf.allow.is_empty() {
+        eprintln!("clients allowed: {:?}", conf.allow);
+    }
 
     if conf.youtube {
         youtube::spawn_updater();
@@ -175,7 +201,25 @@ async fn main() {
         .await
         .expect("bind");
     eprintln!("hub-server listening on {}", conf.listen);
-    axum::serve(listener, app).await.expect("serve");
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await
+    .expect("serve");
+}
+
+/// Drop connections from addresses outside HUB_ALLOW before anything else runs.
+async fn allow_client(
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    if netguard::client_allowed(peer.ip(), &settings::get().allow) {
+        next.run(req).await
+    } else {
+        StatusCode::FORBIDDEN.into_response()
+    }
 }
 
 /// Every route except /health: `x-hub-key` must match HUB_KEY (compared in constant time).

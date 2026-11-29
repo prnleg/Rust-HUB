@@ -33,7 +33,7 @@ fn get(url: &str) -> Result<Vec<u8>, String> {
 }
 
 pub fn fetch_home(base: &str) -> Result<hub_protocol::Home, String> {
-    let bytes = get(&format!("{base}/api/home"))?;
+    let bytes = get(&format!("{base}/api/home?tz={}", tz_minutes()))?;
     serde_json::from_slice(&bytes).map_err(|e| format!("home json: {e}"))
 }
 
@@ -86,9 +86,20 @@ pub fn fetch_tracks(base: &str, url: &str) -> Result<String, String> {
     Ok(s)
 }
 
+/// "More like this" for a title (genres comma-separated).
+pub fn fetch_similar(
+    base: &str,
+    kind: &str,
+    id: &str,
+    genres: &str,
+) -> Result<hub_protocol::Row, String> {
+    let bytes = get(&format!("{base}/api/similar/{kind}/{id}?g={}", enc(genres)))?;
+    serde_json::from_slice(&bytes).map_err(|e| format!("similar json: {e}"))
+}
+
 pub fn fetch_search(base: &str, q: &str) -> Result<hub_protocol::Tab, String> {
     let enc = enc(q);
-    let bytes = get(&format!("{base}/api/search?q={enc}"))?;
+    let bytes = get(&format!("{base}/api/search?q={enc}&tz={}", tz_minutes()))?;
     serde_json::from_slice(&bytes).map_err(|e| format!("search json: {e}"))
 }
 
@@ -112,8 +123,56 @@ fn post(url: &str, body: &str) -> Result<Vec<u8>, String> {
     }
 }
 
+/// The TV's offset from UTC in minutes (`date +%z`, read once): programme times on TV cards.
+pub fn tz_minutes() -> i32 {
+    static TZ: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
+    *TZ.get_or_init(|| {
+        let z = std::process::Command::new("date")
+            .arg("+%z")
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .unwrap_or_default();
+        let sign = if z.starts_with('-') { -1 } else { 1 };
+        let d: String = z.chars().filter(char::is_ascii_digit).collect();
+        match (d.get(0..2), d.get(2..4)) {
+            (Some(h), Some(m)) => {
+                sign * (h.parse::<i32>().unwrap_or(0) * 60 + m.parse::<i32>().unwrap_or(0))
+            }
+            _ => 0,
+        }
+    })
+}
+
+/// Live TV tab (Pluto TV, antenna / M3U channels).
+pub fn fetch_tv(base: &str) -> Result<hub_protocol::TvGuide, String> {
+    let bytes = get(&format!("{base}/api/tv?tz={}", tz_minutes()))?;
+    serde_json::from_slice(&bytes).map_err(|e| format!("tv json: {e}"))
+}
+
+/// Ask hub-server to resolve (and cache) a YouTube / TV link ahead of A. Result ignored.
+pub fn prefetch(base: &str, id: &str) {
+    let tv = ["pluto-", "m3u-", "ytlive-"]
+        .iter()
+        .any(|p| id.starts_with(p));
+    let url = if tv {
+        format!("{base}/api/tv/play/{id}?prefetch=1")
+    } else {
+        format!("{base}/api/youtube/play/{id}")
+    };
+    let _ = get(&url);
+}
+
+/// A play link for YouTube (`kind` "youtube") or a TV channel ("tv").
 pub fn fetch_youtube(base: &str, id: &str) -> Result<hub_protocol::YtPlay, String> {
-    let mut resp = ureq::get(&format!("{base}/api/youtube/play/{id}"))
+    let path = if ["pluto-", "m3u-", "ytlive-"]
+        .iter()
+        .any(|p| id.starts_with(p))
+    {
+        "tv/play"
+    } else {
+        "youtube/play"
+    };
+    let mut resp = ureq::get(&format!("{base}/api/{path}/{id}"))
         .header("x-hub-key", server_key())
         .config()
         .http_status_as_error(false)
@@ -177,6 +236,12 @@ pub fn fetch_game_art(base: &str, name: &str) -> Option<String> {
 }
 
 /// POST without a body (hub-server actions: refresh, clear history).
+/// POST without a body, JSON answer.
+pub fn post_empty_json(base: &str, path: &str) -> Result<serde_json::Value, String> {
+    let b = post(&format!("{base}{path}"), "")?;
+    serde_json::from_slice(&b).map_err(|e| format!("json: {e}"))
+}
+
 pub fn post_empty(base: &str, path: &str) -> Result<(), String> {
     post(&format!("{base}{path}"), "{}").map(|_| ())
 }

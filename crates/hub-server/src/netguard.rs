@@ -41,6 +41,51 @@ pub fn private_ip(ip: IpAddr) -> bool {
     }
 }
 
+/// An allowed client range: an IP or CIDR ("192.168.1.0/24", "192.168.1.20", "fd00::/8").
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Range {
+    net: IpAddr,
+    bits: u8,
+}
+
+impl Range {
+    pub fn parse(s: &str) -> Option<Range> {
+        let (ip, bits) = match s.trim().split_once('/') {
+            Some((ip, b)) => (ip.parse::<IpAddr>().ok()?, Some(b.parse::<u8>().ok()?)),
+            None => (s.trim().parse::<IpAddr>().ok()?, None),
+        };
+        let max = if ip.is_ipv4() { 32 } else { 128 };
+        let bits = bits.unwrap_or(max);
+        (bits <= max).then_some(Range { net: ip, bits })
+    }
+
+    pub fn contains(&self, ip: IpAddr) -> bool {
+        let ip = match ip {
+            IpAddr::V6(v) => v.to_ipv4_mapped().map_or(ip, IpAddr::V4),
+            v => v,
+        };
+        let (a, b, max) = match (self.net, ip) {
+            (IpAddr::V4(n), IpAddr::V4(i)) => (u32::from(n) as u128, u32::from(i) as u128, 32),
+            (IpAddr::V6(n), IpAddr::V6(i)) => (u128::from(n), u128::from(i), 128),
+            _ => return false,
+        };
+        if self.bits == 0 {
+            return true;
+        }
+        let shift = max - self.bits as u32;
+        (a >> shift) == (b >> shift)
+    }
+}
+
+/// May this client connect? Loopback always; otherwise any range in `allow` (empty = anyone).
+pub fn client_allowed(ip: IpAddr, allow: &[Range]) -> bool {
+    let ip4 = match ip {
+        IpAddr::V6(v) => v.to_ipv4_mapped().map_or(ip, IpAddr::V4),
+        v => v,
+    };
+    allow.is_empty() || ip4.is_loopback() || allow.iter().any(|r| r.contains(ip4))
+}
+
 /// host:port of an http(s) URL.
 fn host_port(url: &reqwest::Url) -> Option<(String, u16)> {
     if url.scheme() != "http" && url.scheme() != "https" {
@@ -103,6 +148,27 @@ pub fn untrusted_client() -> reqwest::Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn allow_list() {
+        let allow: Vec<Range> = ["192.168.1.0/24", "10.0.0.7", "fd00::/8"]
+            .iter()
+            .filter_map(|r| Range::parse(r))
+            .collect();
+        assert_eq!(allow.len(), 3);
+        let ok = |s: &str| client_allowed(s.parse().unwrap(), &allow);
+        assert!(ok("192.168.1.42"));
+        assert!(ok("10.0.0.7"));
+        assert!(!ok("10.0.0.8"));
+        assert!(!ok("192.168.2.1"));
+        assert!(!ok("8.8.8.8"));
+        assert!(ok("127.0.0.1"));
+        assert!(ok("::ffff:192.168.1.9"));
+        assert!(ok("fd12::1"));
+        assert!(client_allowed("8.8.8.8".parse().unwrap(), &[]));
+        assert!(Range::parse("192.168.1.0/33").is_none());
+        assert!(Range::parse("nope").is_none());
+    }
 
     #[test]
     fn private_ranges() {

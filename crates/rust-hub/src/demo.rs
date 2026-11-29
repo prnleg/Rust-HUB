@@ -198,6 +198,11 @@ pub fn tabs() -> Vec<Tab> {
             ]),
         },
         Tab {
+            // Live channels from hub-server (Pluto TV, antenna via tvheadend).
+            name: "TV",
+            page: Page::Media(Vec::new()),
+        },
+        Tab {
             name: "Search",
             page: Page::Media(Vec::new()),
         },

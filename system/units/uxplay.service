@@ -3,7 +3,7 @@ Description=Rust-HUB AirPlay receiver (UxPlay)
 After=network-online.target sound.target avahi-daemon.service getty@tty1.service rust-hub.service moonlight.service
 Wants=network-online.target avahi-daemon.service
 # One screen owner at a time: starting this stops Rust-HUB / Moonlight / the player.
-Conflicts=getty@tty1.service rust-hub.service moonlight.service hub-player.service
+Conflicts=getty@tty1.service rust-hub.service moonlight.service hub-player.service retroarch.service
 
 [Service]
 User=@USER@

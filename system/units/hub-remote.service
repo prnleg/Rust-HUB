@@ -20,6 +20,8 @@ TasksMax=40
 NoNewPrivileges=yes
 CapabilityBoundingSet=
 ProtectSystem=strict
+# "Add games" from the phone writes here (and nowhere else).
+ReadWritePaths=-/var/lib/rust-hub/roms
 ProtectHome=yes
 PrivateDevices=yes
 ProtectKernelTunables=yes

@@ -161,6 +161,72 @@ every proposal states it).
 - Splash: harmless "Could not prepare the virtual console (/dev/tty0)" warning in the journal.
 - Screensaver clock dot artifacts (R13).
 
+### One Bluetooth device at a time — 2026-11-27 (D67)
+- [ ] Phone connected, then the controller (Xbox button): phone is disconnected, TV says "Xbox Wireless Controller connected · <phone> disconnected …".
+- [ ] Controller connected, then the phone: controller is disconnected (turns off), TV says so; music plays clean.
+
+### Streams, search keys, Home — 2026-11-28 (D68–D70)
+- [ ] Stream list: LB / RB cycles All · Portuguese · English · …; a PT pick that stalls only falls back to PT backups.
+- [ ] Search keyboard: X deletes, Y = space, Start jumps to the results, Left on the first column wraps.
+- [ ] A USB keyboard types straight into Search (Backspace deletes).
+- [ ] Xbox button from a title page / stream list / sign-in / Now Playing / Settings: lands on the Home tab.
+
+### Live TV + keyboard column — 2026-11-28 (D71–D72)
+- [ ] TV tab: Pluto TV categories (Filmes, Séries, Novelas, Esportes …) with "Now: … · 11:10 next".
+- [ ] A on a channel plays it at once; B asks "Stop watching?"; back on the same card.
+- [ ] Search "acao" / a channel name: a "TV channels" row after Movies / Series.
+- [ ] Keyboard: → from the last letter column (or ← from the first) lands on Delete / Space / Clear.
+- [ ] LB / RB from a row onto the TV tab while it's still empty: no crash.
+- [ ] (Later) antenna: tuner + tvheadend on the server, `HUB_TV_M3U` → channels first on the TV tab.
+
+### Easier TV — 2026-11-28 (D73)
+- [ ] TV tab opens with "Open TV" first: CNN Brasil, Jovem Pan News, Record News, SBT News, TV Senado, TV Aparecida (YouTube live, only while on the air) + TV Cultura / UOL (Pluto).
+- [ ] A broadcaster plays live (video + sound); "Watched recently" row appears first next time.
+- [ ] LT / RT jump 4 rows (all tabs); the TV tab says so once per start.
+
+### TV groups + retro games — 2026-11-28 (D74–D75)
+- [ ] TV tab: a row of big tiles (Open TV, News, Sports, Movies, Series, Novelas & Reality, Kids & Anime, Cooking, Home & Building, Music, …); A opens one with its lists; B back to the tiles.
+- [ ] Back from a channel: same group and card.
+- [ ] Retro: copy a game into /var/lib/rust-hub/roms/snes (scp) → Games tab shows "Super Nintendo (1)" with box art.
+- [ ] A starts it full screen with sound; controller works (Xbox A = SNES B, bottom); full speed.
+- [ ] Xbox button quits back to the Games tab; next start continues where you left.
+- [ ] View + RB / LB save / load; View + Y menu.
+- [ ] PlayStation game (.chd / .cue) speed on the Pi 3.
+
+### Live fix + UX round — 2026-11-28 (D76–D84)
+- [ ] Open TV → YouTube lives (SBT, CNN Brasil, Record News…) start in a few seconds, sound in sync, controller works (← → say "Live TV").
+- [ ] Audio = Portuguese (Settings → Playback): Play on a movie with a PT release (≥ 3 seeders) starts the PT one.
+- [ ] In a TV channel: ↑ / ↓ change channel (banner: name, "Channel 3 of 14", now / next); B back lands on the last channel watched.
+- [ ] Player: Menu button = sleep timer (30 / 60 / 90 min / end of video); message shows; it quits on time.
+- [ ] Y on a channel: "★ added to Favorites"; Favorites row on the TV tab; Y again removes.
+- [ ] Home: "Live TV" row after Continue watching (favorites first).
+- [ ] View button: help card for the current screen (Home, TV, Search keyboard, title page, stream list, Now Playing); any button closes.
+- [ ] Search with nothing typed: "Popular now" (+ "Recent searches" after you opened a result).
+- [ ] Title page: "More like this" → Search page with titles of the same genres.
+- [ ] Phone: "Now playing" card with seek bar / ±10 s while a video plays (Live: no bar).
+- [ ] Phone: Add games → pick console + files → progress → toast "Added …" → Games tab shows them.
+- [ ] Settings → Screen → Text size: Normal / Large / Extra large, applies at once.
+
+### Faster open / close — 2026-11-28 (D89–D91)
+- [ ] Rest ~1 s on a YouTube or live TV card, then A: picture in ~5–6 s (was ~12 s); first time on a card without resting is slower (link lookup 3–5 s).
+- [ ] Leaving the player: the device-name card shows right away, then the menu (~4 s).
+- [ ] Movies / series still play (player wrapper is now `rust-hub --player`), resume works, subtitles / audio language as set.
+
+### Games browsing — 2026-11-28 (D92)
+- [ ] Games → Retro consoles → Super Nintendo: A–Z rows; ↑ ↓ letters, LT / RT 4 letters; B back to consoles.
+- [ ] Search "mario": a "Games" row first with every match.
+- [ ] Quit a game: back on the same console page and game (no Home flash).
+- [ ] "Recently played" row on the Games tab.
+
+### Security, screen, saves — 2026-11-29 (D93–D98)
+- [ ] Settings → Screen → Screen resolution shows "1920x1080 · A to read the TV again"; A: "Reading the TV again…", the menu comes back in the same place.
+- [ ] Start the box with the TV off, then turn the TV on: the menu is the right size (it asks the TV again at start); otherwise the row above fixes it.
+- [ ] AirPlay tile: the card shows "PIN for a new device: NNNN"; the iPhone asks for it once, mirrors; a second time it doesn't ask.
+- [ ] Bluetooth → Pair a phone: the row and a message show "Code NNN NNN"; the phone asks for that code; music plays. (If the phone never asks, tell: it fell back to "Just Works".)
+- [ ] Retro game start card: "Menu: hold View + Y · Quit: Xbox button"; View + Y opens the menu (no "Close content").
+- [ ] Quit a game: saves reach the server (`journalctl -u hub-retro-backup`: "saved" or "unchanged").
+- [ ] Movies / torrents still play (stremio-server now behind the gate; hub-server allow-list).
+
 ### Hardware (owner)
 - **USB Bluetooth adapter** (e.g. TP-Link UB500, Realtek RTL8761B; firmware in Pi OS `firmware-realtek`).
   Measured 2026-11-27: the Pi 3's built-in Bluetooth talks to the CPU over a serial line that
@@ -169,5 +235,6 @@ every proposal states it).
   arrive late in bursts, the controller drops when the phone (re)connects. Locking the CPU at
   1200 MHz didn't help. With the adapter: `dtoverlay=disable-bt` (boot change, owner home),
   re-pair phone + controller once. ~0 MB.
-- Proper 5 V 2.5 A power supply (undervoltage on every boot — biggest remaining risk).
+- Power: the Pi is powered from the TV's USB port (owner's choice, 2026-11-29); undervoltage
+  warnings are expected. If crashes come back, a 5 V 2.5 A supply is the fix.
 - Quality SD card + spare; heatsinks; DHCP reservation for the Pi.

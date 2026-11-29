@@ -2,12 +2,20 @@
 # AirPlay receiver (UxPlay) with the name / audio / video options from /etc/rust-hub/hub.toml.
 # -p: fixed ports (firewall). -nh: no "@hostname" in the name. -nohold: a new phone can take over.
 # -reset 10: drop a silent client.
+# PIN: /etc/rust-hub/airplay-pin (4 digits, shown on the AirPlay screen; "off" = no PIN). A phone
+# enters it once; -reg remembers it (~/.uxplay.register). Needs UxPlay 1.67+ (installer).
 cfg() { /opt/rust-hub/bin/rust-hub --config "$1" 2>/dev/null; }
 NAME=$(cfg ui.device_name)
 SINK=$(cfg airplay.audio_sink)
 EXTRA=$(cfg airplay.extra_args)
+UX=/usr/bin/uxplay
+[ -x /opt/rust-hub/bin/uxplay ] && UX=/opt/rust-hub/bin/uxplay
+PIN=$(cat /etc/rust-hub/airplay-pin 2>/dev/null)
+case "$PIN" in
+  [0-9][0-9][0-9][0-9]) "$UX" -h 2>&1 | grep -q -- '-pin' && EXTRA="-pin$PIN -reg $EXTRA" ;;
+esac
 # shellcheck disable=SC2086  # EXTRA is a list of options
 if [ -n "$SINK" ]; then
-  exec /usr/bin/uxplay -n "${NAME:-Rust-HUB}" -nh -p -nohold -reset 10 $EXTRA -as "$SINK"
+  exec "$UX" -n "${NAME:-Rust-HUB}" -nh -p -nohold -reset 10 $EXTRA -as "$SINK"
 fi
-exec /usr/bin/uxplay -n "${NAME:-Rust-HUB}" -nh -p -nohold -reset 10 $EXTRA
+exec "$UX" -n "${NAME:-Rust-HUB}" -nh -p -nohold -reset 10 $EXTRA

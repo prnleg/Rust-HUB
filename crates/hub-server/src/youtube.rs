@@ -114,7 +114,38 @@ pub async fn search(query: &str) -> Result<Row, String> {
 }
 
 /// Direct media URLs for one video (valid for a few hours, from this network's address).
+/// Resolved links, so a second ask (or the menu's look-ahead while a card is focused) is
+/// instant: (time resolved, links) by video id. Videos: 1 h, lives: 20 min (links last ~6 h).
+static LINKS: std::sync::Mutex<
+    Option<std::collections::HashMap<String, (std::time::Instant, YtPlay)>>,
+> = std::sync::Mutex::new(None);
+
+fn cached(key: &str, ttl: Duration) -> Option<YtPlay> {
+    let g = LINKS.lock().ok()?;
+    let (at, p) = g.as_ref()?.get(key)?;
+    (at.elapsed() < ttl).then(|| p.clone())
+}
+
+fn remember(key: &str, p: &YtPlay) {
+    if let Ok(mut g) = LINKS.lock() {
+        let m = g.get_or_insert_with(Default::default);
+        if m.len() > 300 {
+            m.retain(|_, (at, _)| at.elapsed() < Duration::from_secs(3600));
+        }
+        m.insert(key.to_string(), (std::time::Instant::now(), p.clone()));
+    }
+}
+
 pub async fn play(id: &str) -> Result<YtPlay, String> {
+    if let Some(p) = cached(id, Duration::from_secs(3600)) {
+        return Ok(p);
+    }
+    let p = play_uncached(id).await?;
+    remember(id, &p);
+    Ok(p)
+}
+
+async fn play_uncached(id: &str) -> Result<YtPlay, String> {
     let url = format!("https://www.youtube.com/watch?v={id}");
     let v = yt_dlp(
         &["--no-playlist", "-f", FORMAT, "--", &url],
@@ -202,4 +233,117 @@ pub fn spawn_updater() {
             tokio::time::sleep(Duration::from_secs(24 * 3600)).await;
         }
     });
+}
+
+pub fn valid_handle(handle: &str) -> bool {
+    !handle.is_empty()
+        && handle.len() <= 64
+        && handle
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
+/// Lives running now on a channel (its Live tab): (video id, title), newest first.
+pub async fn lives_now(handle: &str) -> Result<Vec<(String, String)>, String> {
+    if !valid_handle(handle) {
+        return Err("bad channel handle".into());
+    }
+    let url = format!("https://www.youtube.com/@{handle}/streams");
+    let v = yt_dlp(
+        &["--flat-playlist", "-I", "1:10", "--", &url],
+        Duration::from_secs(40),
+    )
+    .await?;
+    Ok(v.get("entries")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|e| e.get("live_status").and_then(Value::as_str) == Some("is_live"))
+        .filter_map(|e| {
+            let id = e.get("id")?.as_str()?.to_string();
+            valid_id(&id).then(|| {
+                let t = e
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                (id, t)
+            })
+        })
+        .collect())
+}
+
+/// A live video's play links: H.264 video ≤ 1080p30 + the best audio-only HLS track, joined
+/// by hub-server. Err when it's off the air. Returns (video id, title, links).
+pub async fn live(video_id: &str) -> Result<(String, String, YtPlay), String> {
+    if !valid_id(video_id) {
+        return Err("bad video id".into());
+    }
+    let key = format!("live:{video_id}");
+    if let Some(p) = cached(&key, Duration::from_secs(20 * 60)) {
+        return Ok((video_id.to_string(), p.title.clone(), p));
+    }
+    let r = live_uncached(video_id).await?;
+    remember(&key, &r.2);
+    Ok(r)
+}
+
+async fn live_uncached(video_id: &str) -> Result<(String, String, YtPlay), String> {
+    let url = format!("https://www.youtube.com/watch?v={video_id}");
+    let v = yt_dlp(&["--no-playlist", "--", &url], Duration::from_secs(40)).await?;
+    if v.get("is_live").and_then(Value::as_bool) != Some(true) {
+        return Err("off the air".into());
+    }
+    let id = v
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let title = v
+        .get("title")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let formats: Vec<&Value> = v
+        .get("formats")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .collect();
+    let s = |f: &Value, k: &str| f.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    let n = |f: &Value, k: &str| f.get(k).and_then(Value::as_f64).unwrap_or(0.0);
+    let video = formats
+        .iter()
+        .filter(|f| s(f, "vcodec").starts_with("avc1") && n(f, "height") <= 1080.0)
+        .filter(|f| n(f, "fps") <= 30.5)
+        .max_by(|a, b| n(a, "height").total_cmp(&n(b, "height")))
+        .ok_or("no H.264 stream")?;
+    // Audio-only HLS tracks have no video codec; the last one listed is the best.
+    let audio = formats
+        .iter()
+        .rev()
+        .find(|f| s(f, "vcodec") == "none" && !s(f, "url").is_empty())
+        .map(|f| s(f, "url"));
+    // Video and audio are separate live streams; a Pi can't keep two live streams in sync
+    // (stalls, drifts). hub-server joins them into one MPEG-TS without re-encoding (copy=1).
+    let muxed = !(s(video, "acodec").is_empty() || s(video, "acodec") == "none");
+    let play = match (muxed, audio) {
+        (false, Some(a)) => YtPlay {
+            url: format!(
+                "/api/transcode?src={}&audio={}&copy=1",
+                crate::addons::percent(&s(video, "url")),
+                crate::addons::percent(&a)
+            ),
+            audio: None,
+            title: title.clone(),
+            transcode: true,
+        },
+        _ => YtPlay {
+            url: s(video, "url"),
+            audio: None,
+            title: title.clone(),
+            transcode: false,
+        },
+    };
+    Ok((id, title, play))
 }

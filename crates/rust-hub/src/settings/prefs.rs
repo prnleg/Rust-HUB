@@ -65,6 +65,18 @@ pub struct Prefs {
     /// Skin chosen in Settings (empty = ui.skin from hub.toml).
     #[serde(default)]
     pub skin: String,
+    /// Text size: 0 normal, 1 large, 2 extra large (TEXT_SCALES).
+    #[serde(default)]
+    pub text_size: usize,
+}
+
+/// (name, factor) for Settings → Screen → Text size.
+pub const TEXT_SCALES: [(&str, f32); 3] = [("Normal", 1.0), ("Large", 1.12), ("Extra large", 1.25)];
+
+impl Prefs {
+    pub fn text_scale(&self) -> f32 {
+        TEXT_SCALES[self.text_size.min(TEXT_SCALES.len() - 1)].1
+    }
 }
 
 impl Default for Prefs {
